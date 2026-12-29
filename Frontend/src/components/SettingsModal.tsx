@@ -30,7 +30,6 @@ interface SettingsForm {
   sparse_weight: string;
   // BYOK overrides
   enableBYOK: boolean;
-  mistral_api_key: string;
   embedding_base_url: string;
   embedding_api_key: string;
   embedding_model: string;
@@ -43,7 +42,6 @@ interface SettingsForm {
 }
 
 const OFFSET_FIELDS = [
-  'mistral_api_key',
   'embedding_base_url',
   'embedding_api_key',
   'embedding_model',
@@ -81,7 +79,6 @@ export function SettingsModal({ onUpdateBYOKKeys, currentBYOKKeys }: SettingsMod
       dense_weight: r.dense_weight !== undefined ? String(r.dense_weight) : '',
       sparse_weight: r.sparse_weight !== undefined ? String(r.sparse_weight) : '',
       enableBYOK: !!keys && hasAnyBYOK(keys),
-      mistral_api_key: keys?.mistral_api_key || '',
       embedding_base_url: keys?.embedding_base_url || '',
       embedding_api_key: keys?.embedding_api_key || '',
       embedding_model: keys?.embedding_model || '',
@@ -308,24 +305,10 @@ export function SettingsModal({ onUpdateBYOKKeys, currentBYOKKeys }: SettingsMod
                   </Alert>
 
                   <div className="space-y-3">
-                    <h4 className="text-sm font-semibold">Embeddings</h4>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <Label htmlFor="mistral_api_key">Mistral API Key (legacy v1 API)</Label>
-                        <Input
-                          id="mistral_api_key"
-                          type="password"
-                          placeholder="Used by /upload, /query on the old backend"
-                          {...register('mistral_api_key')}
-                        />
-                        <p className="text-xs text-muted-foreground mt-1">
-                          Only needed if the backend is still the v1 Mistral-based API.
-                        </p>
-                      </div>
-                    </div>
+                    <h4 className="text-sm font-semibold">Embeddings (OpenAI-compatible)</h4>
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                       <div>
-                        <Label htmlFor="embedding_base_url">Base URL (v2 OpenAI-compatible)</Label>
+                        <Label htmlFor="embedding_base_url">Base URL</Label>
                         <Input id="embedding_base_url" placeholder="https://provider.example/v1" {...register('embedding_base_url')} />
                       </div>
                       <div>

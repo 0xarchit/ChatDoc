@@ -25,13 +25,12 @@ api.interceptors.request.use((config) => {
 // ---- API Types -------------------------------------------------------------
 export interface UploadResponse {
   upload_id: string;
-  // Ingest stats are returned by the v2 backend; the legacy v1 API returns only upload_id.
-  filename?: string;
-  pages?: number;
-  chunks?: number;
-  embedding_model?: string;
-  embedding_dim?: number;
-  collection_name?: string;
+  filename: string;
+  pages: number;
+  chunks: number;
+  embedding_model: string;
+  embedding_dim: number;
+  collection_name: string;
 }
 
 export interface ChatTurn {
@@ -57,7 +56,6 @@ export interface QueryRequest {
   retrieval?: RetrievalOptions;
   explain?: boolean;
   // Per-request provider overrides (BYOK), optional
-  mistral_api_key?: string | null;
   embedding_base_url?: string | null;
   embedding_api_key?: string | null;
   embedding_model?: string | null;
@@ -133,8 +131,6 @@ export interface PublicConfig {
 
 /** Optional per-request provider overrides (BYOK). All fields optional. */
 export interface BYOKConfig {
-  /** Legacy v1 API / Mistral embeddings key (accepted for compatibility). */
-  mistral_api_key?: string;
   embedding_base_url?: string;
   embedding_api_key?: string;
   embedding_model?: string;
@@ -147,7 +143,6 @@ export interface BYOKConfig {
 }
 
 export const BYOK_KEYS: (keyof BYOKConfig)[] = [
-  "mistral_api_key",
   "embedding_base_url",
   "embedding_api_key",
   "embedding_model",
@@ -216,15 +211,10 @@ export const apiMethods = {
     for (const [key, value] of Object.entries(overridePayload(overrides))) {
       formData.append(key, value);
     }
-    const response = await api.post<Partial<UploadResponse>>("/upload", formData, {
+    const response = await api.post<UploadResponse>("/upload", formData, {
       headers: { "Content-Type": "multipart/form-data" },
     });
-    const data = response.data || {};
-    return {
-      ...data,
-      upload_id: String(data.upload_id || ""),
-      filename: data.filename || file.name,
-    } as UploadResponse;
+    return response.data;
   },
 
   async query(request: QueryRequest): Promise<QueryResponse> {
@@ -256,23 +246,10 @@ export const apiMethods = {
     for (const key of ["zilliz_uri", "zilliz_token", "collection_name"] as const) {
       if (payload[key]) body[key] = payload[key];
     }
-    // v2 endpoint: overrides go in the JSON body only.
-    try {
-      const response = await api.delete<DeleteResponse>(`/documents/${encodeURIComponent(uploadId)}`, {
-        data: Object.keys(body).length ? body : undefined,
-      });
-      return response.data;
-    } catch (error: any) {
-      const status = error?.response?.status;
-      if (status !== 404 && status !== 405) throw error;
-    }
-    // Legacy v1 API fallback: DELETE /delete/{upload_id} (overrides as query params).
-    const params = new URLSearchParams();
-    for (const key of ["mistral_api_key", "zilliz_uri", "zilliz_token", "collection_name"] as const) {
-      if (payload[key]) params.append(key, payload[key]);
-    }
-    const url = `/delete/${encodeURIComponent(uploadId)}${params.toString() ? `?${params.toString()}` : ""}`;
-    const legacy = await api.delete<DeleteResponse>(url);
-    return legacy.data;
+    // Overrides go in the JSON body only — never in URL query params.
+    const response = await api.delete<DeleteResponse>(`/documents/${encodeURIComponent(uploadId)}`, {
+      data: Object.keys(body).length ? body : undefined,
+    });
+    return response.data;
   },
 };

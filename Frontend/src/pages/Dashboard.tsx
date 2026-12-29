@@ -85,10 +85,7 @@ export default function Dashboard() {
       return { historyEntry, uploadResponse };
     },
     onSuccess: ({ historyEntry, uploadResponse }) => {
-      const stats = uploadResponse.chunks !== undefined
-        ? ` (${uploadResponse.chunks} chunks${uploadResponse.pages !== undefined ? `, ${uploadResponse.pages} pages` : ''})`
-        : '';
-      toast.success(`Document "${historyEntry.filename}" uploaded${stats}`);
+      toast.success(`Document "${historyEntry.filename}" uploaded (${uploadResponse.chunks} chunks, ${uploadResponse.pages} pages)`);
       setSelectedEntry(historyEntry);
       setLastUpload(uploadResponse);
       setInspectMessage(null);

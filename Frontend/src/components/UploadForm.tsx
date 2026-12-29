@@ -135,26 +135,15 @@ export function UploadForm({ onUpload, isUploading, uploadProgress, lastUpload }
           <AlertDescription>
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <span className="font-medium">{lastUpload.filename}</span>
-              {lastUpload.pages !== undefined && (
-                <Badge variant="secondary" className="text-xs">{lastUpload.pages} page(s)</Badge>
-              )}
-              {lastUpload.chunks !== undefined && (
-                <Badge variant="secondary" className="text-xs">{lastUpload.chunks} chunk(s)</Badge>
-              )}
-              {lastUpload.embedding_model && (
-                <Badge variant="secondary" className="text-xs">
-                  {lastUpload.embedding_model}
-                  {lastUpload.embedding_dim ? ` · ${lastUpload.embedding_dim}d` : ''}
-                </Badge>
-              )}
-              {lastUpload.collection_name && (
-                <Badge variant="outline" className="text-xs">{lastUpload.collection_name}</Badge>
-              )}
+              <Badge variant="secondary" className="text-xs">{lastUpload.pages} page(s)</Badge>
+              <Badge variant="secondary" className="text-xs">{lastUpload.chunks} chunk(s)</Badge>
+              <Badge variant="secondary" className="text-xs">
+                {lastUpload.embedding_model} · {lastUpload.embedding_dim}d
+              </Badge>
+              <Badge variant="outline" className="text-xs">{lastUpload.collection_name}</Badge>
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              {lastUpload.chunks !== undefined
-                ? 'Indexed in both dense vector and BM25 sparse index — ready for hybrid search.'
-                : 'Document uploaded and indexed.'}
+              Indexed in both dense vector and BM25 sparse index — ready for hybrid search.
             </p>
           </AlertDescription>
         </Alert>
