@@ -301,8 +301,9 @@ class ApiGuardTests(unittest.TestCase):
         r = self.client.post("/query", json={"question": "hi", "upload_id": 'x" or "1'})
         self.assertEqual(r.status_code, 400)
 
-    def test_destructive_get_is_gone(self):
-        self.assertEqual(self.client.get("/deleteall").status_code, 410)
+    def test_v1_routes_removed(self):
+        self.assertEqual(self.client.get("/deleteall").status_code, 404)
+        self.assertEqual(self.client.delete("/delete/some-id").status_code, 404)
 
     def test_admin_requires_configured_token(self):
         r = self.client.post("/admin/delete-all")

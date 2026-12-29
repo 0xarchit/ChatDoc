@@ -449,12 +449,6 @@ async def delete_document(upload_id: str, request: Request):
     return await _delete_document(upload_id, request)
 
 
-@app.delete("/delete/{upload_id}")
-async def delete_document_legacy(upload_id: str, request: Request):
-    """Legacy path kept for the existing frontend; overrides come from the JSON body only."""
-    return await _delete_document(upload_id, request)
-
-
 @app.post("/admin/delete-all")
 def delete_all(
     x_admin_token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
@@ -467,14 +461,6 @@ def delete_all(
     store = _make_store(settings, ProviderSettings())
     store.delete_all()
     return {"status": "all_deleted"}
-
-
-@app.get("/deleteall")
-def delete_all_legacy():
-    raise HTTPException(
-        status_code=410,
-        detail="Removed. Use POST /admin/delete-all with the X-Admin-Token header.",
-    )
 
 
 @app.get("/config")
