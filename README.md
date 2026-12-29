@@ -1,28 +1,10 @@
 # ChatDoc
+
 [![GitHub stars](https://img.shields.io/github/stars/0xarchit/chatdoc?style=social)](https://github.com/0xarchit/chatdoc/stargazers)
 ![GitHub issues](https://img.shields.io/github/issues/0xarchit/chatdoc)
 [![Repo Size](https://img.shields.io/github/repo-size/0xarchit/ChatDoc?style=flat-square)](https://github.com/0xarchit/ChatDoc)
 
-> A unified retrieval-augmented generation (RAG) document API and web interface, powered by FastAPI, React, Vite, Milvus, and MistralAI.
-
-## Table of Contents
-1. [Overview](#overview)
-2. [Architecture](#architecture)
-3. [Features](#features)
-4. [Tech Stack](#tech-stack)
-5. [Getting Started](#getting-started)
-   - [Prerequisites](#prerequisites)
-   - [Backend Setup](#backend-setup)
-   - [Frontend Setup](#frontend-setup)
-   - [Docker (Optional)](#docker-optional)
-6. [API Reference](#api-reference)
-7. [Architecture Diagram](#architecture-diagram)
-8. [Future Goals](#future-goals)
-9. [Contributing](#contributing)
-10. [License](#license)
-
-## Overview
-ChatDoc is a web application enabling users to upload documents, extract and chunk text, store embeddings in Milvus, and query with state-of-the-art LLMs. It provides both a REST API and a web-based interface for seamless integration.
+> An explainable, hybrid-retrieval (BM25 sparse + dense vectors) RAG document assistant powered by FastAPI, React, Vite, Milvus, and OpenAI-compatible LLMs/embeddings (e.g. cloud BGE-M3).
 
 ## Preview
 `Landing Page`![Landing Page](assets/Landing.png)  
@@ -34,51 +16,58 @@ ChatDoc is a web application enabling users to upload documents, extract and chu
 ```mermaid
 flowchart TB
   subgraph Frontend
-    UI[React & Vite] -->|REST API| API(FastAPI)
+    UI[React & Vite UI] -->|REST API| API[FastAPI]
   end
   subgraph Backend
-    API --> Extract[Text Extraction]
-    Extract --> Chunk[Text Chunking]
-    Chunk --> Embed[MistralAI Embedding]
-    Embed --> Store[Milvus Vector Store]
-    API --> Retrieve[Retrieval]
-    Retrieve --> LLM[ChatOpenAI]
-    LLM --> Store
+    API --> Extract[Text Extraction + Page Metadata]
+    Extract --> Chunk[Token-budgeted Chunking]
+    Chunk --> Embed[OpenAI-compatible Embeddings e.g. BGE-M3]
+    Embed --> Store[(Milvus v2: dense vector + BM25 sparse)]
+    API --> Retrieve[Hybrid Retrieval]
+    Retrieve --> Dense[Dense ANN search]
+    Retrieve --> Sparse[BM25 full-text search]
+    Dense --> Fuse[RRF / Weighted Fusion]
+    Sparse --> Fuse
+    Fuse --> LLM[OpenAI-compatible LLM]
+    Fuse --> Trace[Explainability Trace]
+    LLM --> Answer[Grounded Answer + Citations]
   end
-  Store -.->|Query Results| API
 ```
 
 ## Features
-- Upload PDF, TXT, CSV, XLSX, PPTX, DOCX files via API or web form
-- Automatic text extraction and chunking (500 tokens, 50 overlap)
-- Embedding with MistralAI Embeddings & storage in Milvus (Zilliz)
-- Retrieval and response generation via OpenAI-compatible LLM
-- Real-time, responsive React UI with upload, history, and settings
-- Per-request overrides for API keys, endpoints, and collections
-- Admin endpoints for deleting uploads or clearing the vector store
+- Upload PDF, TXT, CSV, XLSX, PPTX, DOCX with page/slide/sheet metadata preserved
+- Token-budgeted chunking with overlap (`CHUNK_SIZE_TOKENS`, `CHUNK_OVERLAP_TOKENS`)
+- **Hybrid retrieval**: dense vectors (OpenAI-compatible embeddings as configured in `.env`) + native Milvus BM25 sparse search, fused with RRF or weighted ranking
+- **Explainability**: every `/query` response includes citations and a retrieval trace — per-chunk dense score/rank, BM25 score/rank, fused score/rank, matched query terms, selected-for-prompt flag, per-stage timings, and retrieval parameters
+- UI "Why this answer?" panel with source chunks, score bars, matched-term highlights, pipeline timings, and raw JSON
+- Retrieval mode switch in the UI: hybrid / dense-only / sparse-only (to compare)
+- Configurable OpenAI-compatible LLM and embedding endpoints: base URL, API key, model ID all from `.env` (nothing hardcoded)
+- Optional per-request BYOK overrides (embeddings, LLM, vector store)
+- Docker images for backend and frontend published to GHCR on version tags
 
 ## Tech Stack
-- **Backend**: FastAPI, Python, PyPDF2, python-pptx, python-docx, Pandas, Milvus
-- **Frontend**: React, Vite, TypeScript, Tailwind CSS
-- **Embeddings**: MistralAI
-- **Vector Database**: Milvus (Zilliz Cloud)
-- **LLM**: OpenAI-compatible ChatOpenAI via LangChain
+- **Backend**: FastAPI, Python, pymilvus (Milvus 2.5+ / Zilliz Cloud), httpx, pypdf, python-pptx, python-docx, Pandas
+- **Frontend**: React, Vite, TypeScript, Tailwind CSS, shadcn/ui
+- **Retrieval**: Milvus v2 schema with native `FunctionType.BM25` sparse field + dense `FLOAT_VECTOR` (AUTOINDEX/COSINE)
+- **LLM & Embeddings**: any OpenAI-compatible `/chat/completions` and `/embeddings` endpoint
 
 ## Getting Started
 
 ### Prerequisites
-- Node.js >= 16 and npm/yarn
-- Python >= 3.9
-- Docker (optional)
-- Milvus or Zilliz Cloud credentials
-- MistralAI & OpenAI API keys
+- Python >= 3.11
+- Node.js >= 18 and npm
+- Milvus 2.5+ cluster or Zilliz Cloud (native BM25 requires 2.5+)
+- OpenAI-compatible chat + embeddings provider (base URL, API key, model IDs)
 
 ### Backend Setup
 ```powershell
 cd Backend
 copy .env.example .env
 # Edit .env and set:
-# MISTRAL_API_KEY, ZILLIZ_URI, ZILLIZ_TOKEN, HF_TOKEN (optional), COLLECTION_NAME
+#   LLM_BASE_URL, LLM_API_KEY, LLM_MODEL
+#   EMBEDDING_BASE_URL, EMBEDDING_API_KEY, EMBEDDING_MODEL   (e.g. cloud BGE-M3)
+#   ZILLIZ_URI, ZILLIZ_TOKEN, COLLECTION_NAME
+#   optional tuning: retrieval, chunking, CORS_ORIGINS, ADMIN_TOKEN
 pip install -r requirements.txt
 uvicorn main:app --reload
 ```
@@ -86,81 +75,61 @@ uvicorn main:app --reload
 ### Frontend Setup
 ```powershell
 cd Frontend
+copy .env.example .env
+# Set VITE_API_BASE_URL to your backend origin (e.g. http://localhost:8000)
 npm install
 npm run dev
 ```
 
-### Docker (Optional)
+### Tests
 ```powershell
-# Build and run backend container
-docker build -t chatdocapi-backend .
-docker run --rm -p 8080:8080 \
-  -e MISTRAL_API_KEY=$env:MISTRAL_API_KEY \
-  -e ZILLIZ_URI=$env:ZILLIZ_URI \
-  -e ZILLIZ_TOKEN=$env:ZILLIZ_TOKEN \
-  -e ZILLIZ_COLLECTION_NAME=$env:ZILLIZ_COLLECTION_NAME \
-  chatdocapi-backend
+cd Backend
+python -m unittest discover -s tests -v
 ```
+
+### Docker
+```powershell
+docker build -t chatdoc-backend ./Backend
+docker build --build-arg VITE_API_BASE_URL=http://localhost:8000 -t chatdoc-frontend ./Frontend
+```
+
+Prebuilt images are published by `.github/workflows/docker-publish.yml` on version tag pushes (`v*`):
+- `ghcr.io/0xarchit/chatdoc-backend`
+- `ghcr.io/0xarchit/chatdoc-frontend`
 
 ## API Reference
 
-### 1) POST /upload
-- **Description**: Upload document and store embeddings.
-- **Content-Type**: multipart/form-data
-- **Fields**:
-  - `file` (required)
-  - `mistral_api_key`, `zilliz_uri`, `zilliz_token`, `collection_name` (optional)
-- **Responses**:
-  - `200`: `{ "upload_id": "<uuid>" }`
-  - `400`: errors (no file, extraction failure)
-  - `413`: file too large
+### `POST /upload`
+- **Content-Type**: `multipart/form-data`
+- **Fields**: `file` (required), optional BYOK overrides (`embedding_base_url`, `embedding_api_key`, `embedding_model`, `llm_*`, `zilliz_uri`, `zilliz_token`, `collection_name`)
+- **200**: `{ upload_id, filename, pages, chunks, embedding_model, embedding_dim, collection_name }`
+- **400** unsupported/empty text, **413** too large, **503** missing config, **502** provider error
 
-### 2) POST /query
-- **Description**: Retrieve and answer based on stored chunks.
-- **Content-Type**: application/json
+### `POST /query`
 - **Body**:
   ```json
   {
     "question": "string",
     "upload_id": "string",
-    ...overrides
+    "history": [{ "role": "user|assistant", "content": "string" }],
+    "retrieval": { "mode": "hybrid|dense|sparse", "fusion": "rrf|weighted", "top_k": 6, "dense_k": 20, "sparse_k": 20 },
+    "explain": true
   }
   ```
-- **Responses**:
-  - `200`: `{ "answer": "<generated answer>" }`
-  - `400`: invalid body
-  - `500`: generation error
+- **200**: `{ answer, citations: [{index, chunk_id, source, page, quote}], retrieval: {mode, fusion, rrf_k, params, candidates: [{chunk_id, source, page, text, dense_score, dense_rank, sparse_score, sparse_rank, fused_score, fused_rank, matched_terms, selected_for_prompt, citation_index}]}, timings_ms, question_used, trace_id, usage }`
 
-### 3) DELETE /delete/{upload_id}
-- **Description**: Remove all vectors for a given upload.
-- **Params**: `upload_id` path, overrides as query params
-- **Response**: `{ "status": "deleted" }`
+### `DELETE /documents/{upload_id}`
+- **Body** (optional): `{ zilliz_uri, zilliz_token, collection_name }`
+- **200**: `{ status: "deleted", upload_id }`
 
-### 4) GET /deleteall
-- **Description**: Clear entire vector store.
-- **Query**: `password` (native admin) or per-request overrides
-- **Response**: `{ "status": "all_deleted" }`
+### `POST /admin/delete-all`
+- **Header**: `X-Admin-Token: <ADMIN_TOKEN>`
+- **200**: `{ status: "all_deleted" }`
 
-## Future Goals
-- Streaming responses from the model to improve perceived latency and UX.
-- Better OCR and robust file parsing for scanned PDFs and more file formats.
-- Pluggable support for multiple vector stores (Milvus, FAISS, Pinecone, etc.).
-- Increase upload and context limits (larger files, fewer artificial word/chunk restrictions).
-- Personalization with login/signup, per-user profiles, metadata, and tags.
-- Expand supported AI models/providers and allow per-request model selection.
-
-
-
-## Contributing
-Contributions and suggestions welcome — if you'd like to see something prioritized, open an issue or a discussion.
-> Contributions are welcome! Please fork the repository, create a feature branch, and submit a pull request.
-1. Fork it
-2. Create your feature branch (`git checkout -b feature/fooBar`)
-3. Commit your changes (`git commit -am 'Add some fooBar'`)
-4. Push to the branch (`git push origin feature/fooBar`)
-5. Open a Pull Request
-
-For major changes, please open an issue first to discuss what you would like to change.
+### Other
+- `GET /active`, `GET /health` — liveness
+- `GET /config` — non-secret runtime config (models, collection, retrieval defaults)
+- `GET /trace/{trace_id}` — last retrieved traces (bounded in-memory store)
 
 ## License
 This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.

@@ -6,9 +6,10 @@ export default function About() {
   const technologies = [
     'React + TypeScript',
     'Retrieval Augmented Generation (RAG)',
-    'Mistral AI',
+    'Hybrid Search (BM25 + Dense Vectors)',
+    'OpenAI-compatible LLM & Embeddings (e.g. BGE-M3)',
     'Milvus Vector Database',
-    'Advanced Document Processing'
+    'Explainable Retrieval & Citations'
   ];
 
   const capabilities = [
