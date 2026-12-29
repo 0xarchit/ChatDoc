@@ -1,30 +1,17 @@
-# Core framework
-fastapi
-uvicorn[standard]
-python-dotenv
-python-multipart
+# ChatDoc v2 backend dependencies (pinned)
+fastapi==0.116.1
+uvicorn[standard]==0.35.0
+pydantic==2.11.7
+python-dotenv==1.1.1
+python-multipart==0.0.20
+httpx==0.28.1
 
-# LangChain core + split packages
-langchain
-langchain-core
-langchain-community
-langchain-text-splitters
-
-# Mistral + Milvus integrations
-langchain-mistralai
-mistralai
-langchain-milvus
-pymilvus
-
-# OpenAI-compatible client for chat
-langchain-openai
+# Vector DB (native BM25 sparse + dense hybrid search requires Milvus 2.5+)
+pymilvus==2.6.0
 
 # Document parsing
-PyPDF2
-pandas
-openpyxl
-python-pptx
-python-docx
-
-# Type/runtime
-pydantic>=2
+pypdf>=5.0,<7
+pandas==2.3.2
+openpyxl==3.1.5
+python-pptx==1.0.2
+python-docx==1.2.0
