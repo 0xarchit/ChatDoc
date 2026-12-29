@@ -4,13 +4,16 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Progress } from '@/components/ui/progress';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Upload, FileText, AlertCircle } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { Upload, FileText, AlertCircle, CheckCircle2 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { UploadResponse } from '@/lib/api';
 
 interface UploadFormProps {
   onUpload: (file: File) => Promise<void>;
   isUploading: boolean;
   uploadProgress: number;
+  lastUpload?: UploadResponse | null;
 }
 
 const ALLOWED_FILE_TYPES = {
@@ -24,21 +27,20 @@ const ALLOWED_FILE_TYPES = {
 
 const MAX_FILE_SIZE = 20 * 1024 * 1024; // 20MB
 
-export function UploadForm({ onUpload, isUploading, uploadProgress }: UploadFormProps) {
-
+export function UploadForm({ onUpload, isUploading, uploadProgress, lastUpload }: UploadFormProps) {
   const onDrop = useCallback(async (acceptedFiles: File[]) => {
     if (acceptedFiles.length === 0) return;
 
     const file = acceptedFiles[0];
-    
-    // File size validation
+
+    // File size validation (the server enforces MAX_FILE_SIZE_MB too)
     if (file.size > MAX_FILE_SIZE) {
       toast.error('File too large (max 20MB)');
       return;
     }
 
     try {
-    await onUpload(file);
+      await onUpload(file);
     } catch (error) {
       // Error handling is done in the parent component
     }
@@ -64,25 +66,25 @@ export function UploadForm({ onUpload, isUploading, uploadProgress }: UploadForm
   ));
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {/* File Drop Zone */}
       <Card className="border-2 border-dashed transition-colors duration-200 hover:border-primary/50">
         <CardContent className="p-6">
           <div
             {...getRootProps()}
             className={`cursor-pointer text-center p-8 rounded-lg transition-colors duration-200 ${
-              isDragActive 
-                ? 'bg-primary/10 border-primary' 
+              isDragActive
+                ? 'bg-primary/10 border-primary'
                 : 'bg-muted/50 hover:bg-muted/70'
             } ${isUploading ? 'opacity-50 cursor-not-allowed' : ''}`}
           >
             <input {...getInputProps()} />
-            
+
             <div className="flex flex-col items-center space-y-4">
               <div className={`rounded-full p-4 ${isDragActive ? 'bg-primary text-primary-foreground' : 'bg-primary/10'}`}>
                 <Upload className="h-8 w-8" />
               </div>
-              
+
               <div>
                 <h3 className="text-lg font-semibold mb-2">
                   {isDragActive ? 'Drop your file here' : 'Upload Document'}
@@ -94,7 +96,7 @@ export function UploadForm({ onUpload, isUploading, uploadProgress }: UploadForm
                   Supports: PDF, TXT, CSV, XLSX, PPTX, DOCX (max 20MB)
                 </p>
               </div>
-              
+
               {!isDragActive && !isUploading && (
                 <Button variant="outline" size="sm">
                   <FileText className="mr-2 h-4 w-4" />
@@ -103,17 +105,17 @@ export function UploadForm({ onUpload, isUploading, uploadProgress }: UploadForm
               )}
             </div>
           </div>
-          
+
           {isUploading && (
             <div className="mt-4 space-y-2">
               <div className="flex items-center justify-between text-sm">
-                <span>Uploading...</span>
+                <span>Uploading & indexing (extract → chunk → embed)…</span>
                 <span>{uploadProgress}%</span>
               </div>
               <Progress value={uploadProgress} className="w-full" />
             </div>
           )}
-          
+
           {fileRejectionItems.length > 0 && (
             <Alert className="mt-4 border-destructive">
               <AlertCircle className="h-4 w-4" />
@@ -126,7 +128,26 @@ export function UploadForm({ onUpload, isUploading, uploadProgress }: UploadForm
           )}
         </CardContent>
       </Card>
-      
+
+      {lastUpload && (
+        <Alert className="border-emerald-500/40 bg-emerald-500/5">
+          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+          <AlertDescription>
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="font-medium">{lastUpload.filename}</span>
+              <Badge variant="secondary" className="text-xs">{lastUpload.pages} page(s)</Badge>
+              <Badge variant="secondary" className="text-xs">{lastUpload.chunks} chunk(s)</Badge>
+              <Badge variant="secondary" className="text-xs">
+                {lastUpload.embedding_model} · {lastUpload.embedding_dim}d
+              </Badge>
+              <Badge variant="outline" className="text-xs">{lastUpload.collection_name}</Badge>
+            </div>
+            <p className="text-xs text-muted-foreground mt-1">
+              Indexed in both dense vector and BM25 sparse index — ready for hybrid search.
+            </p>
+          </AlertDescription>
+        </Alert>
+      )}
     </div>
   );
 }

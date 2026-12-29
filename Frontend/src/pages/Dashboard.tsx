@@ -6,8 +6,17 @@ import { UploadForm } from '@/components/UploadForm';
 import { ChatWindow } from '@/components/ChatWindow';
 import { HistorySidebar } from '@/components/HistorySidebar';
 import { SettingsModal } from '@/components/SettingsModal';
+import { ExplainabilityPanel } from '@/components/ExplainabilityPanel';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
-import { apiMethods, BYOKConfig, HistoryEntry, ChatMessage } from '@/lib/api';
+import {
+  apiMethods,
+  BYOKConfig,
+  ChatMessage,
+  ChatTurn,
+  HistoryEntry,
+  UploadResponse,
+  hasAnyBYOK,
+} from '@/lib/api';
 import { storage } from '@/lib/storage';
 import { Menu } from 'lucide-react';
 import { useIsMobile } from '@/hooks/use-mobile';
@@ -18,6 +27,10 @@ export default function Dashboard() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [currentBYOKKeys, setCurrentBYOKKeys] = useState<BYOKConfig | null>(null);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [lastUpload, setLastUpload] = useState<UploadResponse | null>(null);
+  const [inspectMessage, setInspectMessage] = useState<ChatMessage | null>(null);
+  const [inspectCitation, setInspectCitation] = useState<number | null>(null);
+  const [inspectOpen, setInspectOpen] = useState(false);
   const isMobile = useIsMobile();
   const queryClient = useQueryClient();
 
@@ -40,7 +53,6 @@ export default function Dashboard() {
       if (!selectedEntry) {
         setSelectedEntry(chatHistory.entries[0]);
       } else {
-        // Update the selected entry with latest data from storage
         const updatedEntry = chatHistory.entries.find(e => e.upload_id === selectedEntry.upload_id);
         if (updatedEntry && JSON.stringify(updatedEntry) !== JSON.stringify(selectedEntry)) {
           setSelectedEntry(updatedEntry);
@@ -51,44 +63,45 @@ export default function Dashboard() {
 
   // Upload mutation
   const uploadMutation = useMutation({
-    mutationFn: async ({ file }: { 
-      file: File; 
-    }) => {
+    mutationFn: async ({ file }: { file: File }) => {
       setUploadProgress(10);
-
-      // Use BYOK keys from settings storage if present
       const storedKeys = storage.getBYOKKeys();
       const overrides: Partial<BYOKConfig> | undefined = storedKeys || undefined;
 
       const uploadResponse = await apiMethods.uploadFile(file, overrides);
       setUploadProgress(100);
 
-      // Create history entry
       const historyEntry: HistoryEntry = {
         upload_id: uploadResponse.upload_id,
         filename: file.name,
         upload_date: new Date().toISOString(),
-  byok: !!overrides && !!(overrides.mistral_api_key && overrides.zilliz_uri && overrides.zilliz_token && overrides.collection_name),
-  overrides: overrides || undefined,
+        byok: hasAnyBYOK(overrides),
+        overrides: overrides || undefined,
         chats: [],
+        stats: uploadResponse,
       };
 
-      // Save to localStorage
       storage.addHistoryEntry(historyEntry);
       return { historyEntry, uploadResponse };
     },
-    onSuccess: ({ historyEntry }) => {
-      toast.success(`Document "${historyEntry.filename}" uploaded successfully!`);
+    onSuccess: ({ historyEntry, uploadResponse }) => {
+      toast.success(`Document "${historyEntry.filename}" uploaded (${uploadResponse.chunks} chunks, ${uploadResponse.pages} pages)`);
       setSelectedEntry(historyEntry);
+      setLastUpload(uploadResponse);
+      setInspectMessage(null);
+      setInspectOpen(false);
       refetchHistory();
       setUploadProgress(0);
     },
     onError: (error: any) => {
       console.error('Upload error:', error);
+      const detail = error?.response?.data?.detail;
       if (error.response?.status === 413) {
-        toast.error('File too large (max 20MB)');
+        toast.error(typeof detail === 'string' ? detail : 'File too large');
       } else if (error.response?.status === 400) {
-        toast.error('Invalid file or text extraction failed');
+        toast.error(typeof detail === 'string' ? detail : 'Invalid file or text extraction failed');
+      } else if (error.response?.status === 503) {
+        toast.error(typeof detail === 'string' ? detail : 'Server is not configured');
       } else {
         toast.error('Upload failed. Please try again.');
       }
@@ -98,53 +111,60 @@ export default function Dashboard() {
 
   // Send message mutation
   const sendMessageMutation = useMutation({
-    mutationFn: async ({ uploadId, message, overrides }: {
+    mutationFn: async ({ uploadId, message, overrides, history }: {
       uploadId: string;
       message: string;
       overrides?: Partial<BYOKConfig>;
+      history: ChatTurn[];
     }) => {
-      // Compose context from chat history
-      const contextualQuestion = storage.composeContextFromHistory(uploadId, message);
-      
+      const retrieval = storage.getRetrievalOptions();
       const response = await apiMethods.query({
-        question: contextualQuestion,
+        question: message,
         upload_id: uploadId,
-        mistral_api_key: overrides?.mistral_api_key || null,
-        zilliz_uri: overrides?.zilliz_uri || null,
-        zilliz_token: overrides?.zilliz_token || null,
-        collection_name: overrides?.collection_name || null,
+        history,
+        retrieval: Object.keys(retrieval).length ? retrieval : undefined,
+        explain: true,
+        ...(overrides || {}),
       });
-
       return { response, originalMessage: message };
     },
     onMutate: ({ uploadId, message }) => {
-      // Add user message immediately
       const userMessage: ChatMessage = {
         role: 'user',
         text: message,
         ts: new Date().toISOString(),
       };
-      
       storage.addChatMessage(uploadId, userMessage);
       refetchHistory();
     },
-    onSuccess: ({ response, originalMessage }, { uploadId }) => {
-      // Add assistant response
+    onSuccess: ({ response }, { uploadId }) => {
       const assistantMessage: ChatMessage = {
         role: 'assistant',
         text: response.answer,
         ts: new Date().toISOString(),
+        citations: response.citations,
+        retrieval: response.retrieval ?? null,
+        timings_ms: response.timings_ms,
+        trace_id: response.trace_id,
       };
-      
       storage.addChatMessage(uploadId, assistantMessage);
       refetchHistory();
+      // Open the explainability panel automatically when there is something to explain.
+      if (response.retrieval || response.citations.length > 0) {
+        setInspectMessage(assistantMessage);
+        setInspectCitation(null);
+        setInspectOpen(true);
+      }
     },
     onError: (error: any) => {
       console.error('Query error:', error);
+      const detail = error?.response?.data?.detail;
       if (error.response?.status === 404) {
         toast.error('Document not found. Please re-upload the document.');
+      } else if (error.response?.status === 503 || error.response?.status === 502) {
+        toast.error(typeof detail === 'string' ? detail : 'Backend/provider error');
       } else {
-        toast.error('Failed to get response. Please try again.');
+        toast.error(typeof detail === 'string' ? detail : 'Failed to get response. Please try again.');
       }
     },
   });
@@ -153,23 +173,20 @@ export default function Dashboard() {
   const deleteMutation = useMutation({
     mutationFn: async (uploadId: string) => {
       const entry = chatHistory?.entries.find(e => e.upload_id === uploadId);
-      
       try {
-        // Try to delete from server
         await apiMethods.deleteDocument(uploadId, entry?.overrides);
       } catch (error) {
-        // Continue with local deletion even if server deletion fails
         console.warn('Server deletion failed, continuing with local deletion:', error);
       }
-      
-      // Always delete from local storage
       storage.deleteHistoryEntry(uploadId);
-      
       return uploadId;
     },
     onSuccess: (deletedId) => {
       if (selectedEntry?.upload_id === deletedId) {
         setSelectedEntry(null);
+        setLastUpload(null);
+        setInspectOpen(false);
+        setInspectMessage(null);
       }
       refetchHistory();
     },
@@ -179,17 +196,28 @@ export default function Dashboard() {
   });
 
   const handleUpload = async (file: File) => {
+    setLastUpload(null);
     await uploadMutation.mutateAsync({ file });
   };
 
   const handleSendMessage = async (uploadId: string, message: string, overrides?: Partial<BYOKConfig>) => {
-    await sendMessageMutation.mutateAsync({ uploadId, message, overrides });
+    // History is sent separately from the retrieval query (no more stuffing into the question).
+    const entry = storage.getChatHistory().entries.find(e => e.upload_id === uploadId);
+    const history: ChatTurn[] = (entry?.chats || [])
+      .slice(-8)
+      .map(c => ({ role: c.role, content: c.text }));
+    await sendMessageMutation.mutateAsync({ uploadId, message, overrides, history });
   };
 
   const handleDeleteEntry = async (uploadId: string) => {
     await deleteMutation.mutateAsync(uploadId);
   };
 
+  const handleInspectMessage = (message: ChatMessage, citationIndex?: number) => {
+    setInspectMessage(message);
+    setInspectCitation(citationIndex ?? null);
+    setInspectOpen(true);
+  };
 
   const handleExportHistory = () => {
     const exported = storage.exportHistory();
@@ -265,7 +293,7 @@ export default function Dashboard() {
             Dashboard
           </h1>
         </div>
-        
+
         <SettingsModal
           currentBYOKKeys={currentBYOKKeys}
           onUpdateBYOKKeys={handleUpdateBYOKKeys}
@@ -284,7 +312,6 @@ export default function Dashboard() {
                   selectedEntry={selectedEntry}
                   onSelectEntry={setSelectedEntry}
                   onDeleteEntry={handleDeleteEntry}
-                  
                   onExportHistory={handleExportHistory}
                   onClearExpired={handleClearExpired}
                   expiredCount={expiredCount}
@@ -304,12 +331,13 @@ export default function Dashboard() {
                     onUpload={handleUpload}
                     isUploading={uploadMutation.isPending}
                     uploadProgress={uploadProgress}
+                    lastUpload={lastUpload}
                   />
                 </div>
               </ResizablePanel>
-              
+
               <ResizableHandle />
-              
+
               {/* Chat Section */}
               <ResizablePanel defaultSize={60} minSize={40}>
                 <div className="h-full p-4">
@@ -317,6 +345,7 @@ export default function Dashboard() {
                     selectedEntry={selectedEntry}
                     onSendMessage={handleSendMessage}
                     isLoading={sendMessageMutation.isPending}
+                    onInspectMessage={handleInspectMessage}
                   />
                 </div>
               </ResizablePanel>
@@ -324,6 +353,13 @@ export default function Dashboard() {
           </ResizablePanel>
         </ResizablePanelGroup>
       </div>
+
+      <ExplainabilityPanel
+        open={inspectOpen}
+        onOpenChange={setInspectOpen}
+        message={inspectMessage}
+        highlightCitation={inspectCitation}
+      />
     </div>
   );
 }

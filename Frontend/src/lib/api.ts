@@ -1,11 +1,11 @@
 import axios from "axios";
 
-// Default API base URL - can be overridden in settings
-export const DEFAULT_API_BASE_URL = "https://chatdoc-main-4df34c0.d2.zuplo.dev";
+// Default API base URL comes from VITE_API_BASE_URL (no hardcoded backend URL).
+export const DEFAULT_API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
 
-// Get API base URL from localStorage or use default
+// Get API base URL from localStorage or use env default
 export const getApiBaseUrl = (): string => {
-  return localStorage.getItem("apiBaseUrl") || DEFAULT_API_BASE_URL;
+  return (localStorage.getItem("apiBaseUrl") || DEFAULT_API_BASE_URL).replace(/\/+$/, "");
 };
 
 // Set API base URL in localStorage
@@ -22,22 +22,93 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
-// API Types
+// ---- API Types -------------------------------------------------------------
 export interface UploadResponse {
   upload_id: string;
+  filename: string;
+  pages: number;
+  chunks: number;
+  embedding_model: string;
+  embedding_dim: number;
+  collection_name: string;
+}
+
+export interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface RetrievalOptions {
+  mode?: "hybrid" | "dense" | "sparse";
+  fusion?: "rrf" | "weighted";
+  dense_k?: number;
+  sparse_k?: number;
+  top_k?: number;
+  rrf_k?: number;
+  dense_weight?: number;
+  sparse_weight?: number;
 }
 
 export interface QueryRequest {
   question: string;
   upload_id: string;
-  mistral_api_key?: string | null;
+  history?: ChatTurn[];
+  retrieval?: RetrievalOptions;
+  explain?: boolean;
+  // Per-request provider overrides (BYOK), optional
+  embedding_base_url?: string | null;
+  embedding_api_key?: string | null;
+  embedding_model?: string | null;
+  llm_base_url?: string | null;
+  llm_api_key?: string | null;
+  llm_model?: string | null;
   zilliz_uri?: string | null;
   zilliz_token?: string | null;
   collection_name?: string | null;
 }
 
+export interface Citation {
+  index: number;
+  chunk_id: string;
+  source: string;
+  page: number;
+  quote: string;
+}
+
+export interface ChunkTrace {
+  chunk_id: string;
+  source: string;
+  page: number;
+  chunk_index: number;
+  text: string;
+  dense_score: number | null;
+  dense_rank: number | null;
+  sparse_score: number | null;
+  sparse_rank: number | null;
+  fused_score: number | null;
+  fused_rank: number | null;
+  rerank_score: number | null;
+  matched_terms: string[];
+  selected_for_prompt: boolean;
+  citation_index?: number | null;
+}
+
+export interface RetrievalTrace {
+  mode: string;
+  fusion: string | null;
+  rrf_k: number | null;
+  params: Record<string, unknown>;
+  candidates: ChunkTrace[];
+}
+
 export interface QueryResponse {
   answer: string;
+  citations: Citation[];
+  retrieval?: RetrievalTrace | null;
+  timings_ms?: Record<string, number>;
+  question_used?: string;
+  trace_id?: string;
+  usage?: Record<string, unknown> | null;
 }
 
 export interface DeleteResponse {
@@ -48,17 +119,54 @@ export interface ActiveResponse {
   message: string;
 }
 
-export interface BYOKConfig {
-  mistral_api_key: string;
-  zilliz_uri: string;
-  zilliz_token: string;
+export interface PublicConfig {
+  llm_model: string | null;
+  embedding_model: string | null;
+  embedding_dim: number | null;
   collection_name: string;
+  retrieval_defaults: Required<RetrievalOptions>;
+  chunking: { chunk_size_tokens: number; chunk_overlap_tokens: number };
+  schema_version: string;
+}
+
+/** Optional per-request provider overrides (BYOK). All fields optional. */
+export interface BYOKConfig {
+  embedding_base_url?: string;
+  embedding_api_key?: string;
+  embedding_model?: string;
+  llm_base_url?: string;
+  llm_api_key?: string;
+  llm_model?: string;
+  zilliz_uri?: string;
+  zilliz_token?: string;
+  collection_name?: string;
+}
+
+export const BYOK_KEYS: (keyof BYOKConfig)[] = [
+  "embedding_base_url",
+  "embedding_api_key",
+  "embedding_model",
+  "llm_base_url",
+  "llm_api_key",
+  "llm_model",
+  "zilliz_uri",
+  "zilliz_token",
+  "collection_name",
+];
+
+export function hasAnyBYOK(config?: Partial<BYOKConfig> | null): boolean {
+  if (!config) return false;
+  return BYOK_KEYS.some((k) => !!config[k]);
 }
 
 export interface ChatMessage {
   role: "user" | "assistant";
   text: string;
   ts: string;
+  citations?: Citation[];
+  retrieval?: RetrievalTrace | null;
+  timings_ms?: Record<string, number>;
+  trace_id?: string;
 }
 
 export interface HistoryEntry {
@@ -68,125 +176,80 @@ export interface HistoryEntry {
   byok: boolean;
   overrides?: Partial<BYOKConfig>;
   chats: ChatMessage[];
+  stats?: UploadResponse;
 }
 
 export interface ChatHistory {
   entries: HistoryEntry[];
 }
 
+function overridePayload(overrides?: Partial<BYOKConfig>): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!overrides) return out;
+  for (const key of BYOK_KEYS) {
+    const value = overrides[key];
+    if (value && value.trim()) out[key] = value.trim();
+  }
+  return out;
+}
+
 // API Methods
 export const apiMethods = {
-  // Check if API is active
   async checkActive(): Promise<ActiveResponse> {
     const response = await api.get<ActiveResponse>("/active");
     return response.data;
   },
 
-  // Upload a file
-  async uploadFile(
-    file: File,
-    overrides?: Partial<BYOKConfig>
-  ): Promise<UploadResponse> {
+  async getConfig(): Promise<PublicConfig> {
+    const response = await api.get<PublicConfig>("/config");
+    return response.data;
+  },
+
+  async uploadFile(file: File, overrides?: Partial<BYOKConfig>): Promise<UploadResponse> {
     const formData = new FormData();
     formData.append("file", file);
-
-    if (overrides?.mistral_api_key) {
-      formData.append("mistral_api_key", overrides.mistral_api_key);
+    for (const [key, value] of Object.entries(overridePayload(overrides))) {
+      formData.append(key, value);
     }
-    if (overrides?.zilliz_uri) {
-      formData.append("zilliz_uri", overrides.zilliz_uri);
-    }
-    if (overrides?.zilliz_token) {
-      formData.append("zilliz_token", overrides.zilliz_token);
-    }
-    if (overrides?.collection_name) {
-      formData.append("collection_name", overrides.collection_name);
-    }
-
     const response = await api.post<UploadResponse>("/upload", formData, {
-      headers: {
-        "Content-Type": "multipart/form-data",
-      },
+      headers: { "Content-Type": "multipart/form-data" },
     });
     return response.data;
   },
 
-  // Query a document
   async query(request: QueryRequest): Promise<QueryResponse> {
-    // The backend may return different shapes; normalize to a string answer
-    const response = await api.post<any>("/query", request);
-
-    const normalizeAnswer = (raw: any): string => {
-      if (raw == null) return "";
-      // If it's already a string
-      if (typeof raw === "string") return raw;
-
-      // Common shapes: { answer: string | { content, ... } } or { content } or arrays
-      const candidate = raw?.answer ?? raw?.message ?? raw;
-
-      if (typeof candidate === "string") return candidate;
-
-      // If object with content
-      const content =
-        candidate?.content ?? candidate?.text ?? candidate?.output ?? null;
-      if (typeof content === "string") return content;
-
-      // If content is an array of parts (e.g., [{type:'text', text:'...'}])
-      if (Array.isArray(content)) {
-        try {
-          const parts = content
-            .map((p: any) =>
-              typeof p === "string"
-                ? p
-                : p?.text ?? p?.content ?? p?.value ?? ""
-            )
-            .filter(Boolean);
-          if (parts.length) return parts.join("");
-        } catch {
-          // fall through
-        }
-      }
-
-      // Try some other reasonable fields
-      if (typeof candidate?.output_text === "string")
-        return candidate.output_text;
-      if (typeof candidate?.data === "string") return candidate.data;
-
-      // Fallback to JSON string
-      try {
-        return JSON.stringify(candidate);
-      } catch {
-        return "";
-      }
+    const response = await api.post<QueryResponse>("/query", request);
+    const data = response.data as unknown as Record<string, unknown>;
+    const answerRaw = data?.answer ?? data?.message;
+    const answer =
+      typeof answerRaw === "string"
+        ? answerRaw
+        : answerRaw && typeof answerRaw === "object" && "content" in (answerRaw as object)
+          ? String((answerRaw as { content?: unknown }).content ?? "")
+          : answerRaw == null
+            ? ""
+            : JSON.stringify(answerRaw);
+    return {
+      answer,
+      citations: Array.isArray(data?.citations) ? (data.citations as Citation[]) : [],
+      retrieval: (data?.retrieval as RetrievalTrace | null | undefined) ?? null,
+      timings_ms: (data?.timings_ms as Record<string, number> | undefined) ?? undefined,
+      question_used: (data?.question_used as string | undefined) ?? request.question,
+      trace_id: data?.trace_id as string | undefined,
+      usage: (data?.usage as Record<string, unknown> | null | undefined) ?? null,
     };
-
-    const answer = normalizeAnswer(response.data);
-    return { answer };
   },
 
-  // Delete a document
-  async deleteDocument(
-    uploadId: string,
-    overrides?: Partial<BYOKConfig>
-  ): Promise<DeleteResponse> {
-    const params = new URLSearchParams();
-    if (overrides?.mistral_api_key) {
-      params.append("mistral_api_key", overrides.mistral_api_key);
+  async deleteDocument(uploadId: string, overrides?: Partial<BYOKConfig>): Promise<DeleteResponse> {
+    const payload = overridePayload(overrides);
+    const body: Record<string, string> = {};
+    for (const key of ["zilliz_uri", "zilliz_token", "collection_name"] as const) {
+      if (payload[key]) body[key] = payload[key];
     }
-    if (overrides?.zilliz_uri) {
-      params.append("zilliz_uri", overrides.zilliz_uri);
-    }
-    if (overrides?.zilliz_token) {
-      params.append("zilliz_token", overrides.zilliz_token);
-    }
-    if (overrides?.collection_name) {
-      params.append("collection_name", overrides.collection_name);
-    }
-
-    const url = `/delete/${uploadId}${
-      params.toString() ? `?${params.toString()}` : ""
-    }`;
-    const response = await api.delete<DeleteResponse>(url);
+    // Overrides go in the JSON body only — never in URL query params.
+    const response = await api.delete<DeleteResponse>(`/documents/${encodeURIComponent(uploadId)}`, {
+      data: Object.keys(body).length ? body : undefined,
+    });
     return response.data;
   },
 };

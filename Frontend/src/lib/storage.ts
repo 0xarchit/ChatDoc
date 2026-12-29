@@ -1,8 +1,9 @@
-import { ChatHistory, HistoryEntry, ChatMessage, BYOKConfig } from './api';
+import { ChatHistory, HistoryEntry, ChatMessage, BYOKConfig, RetrievalOptions } from './api';
 
 const STORAGE_KEYS = {
   CHAT_HISTORY: 'chatdoc_history',
   BYOK_KEYS: 'chatdoc_byok_keys',
+  RETRIEVAL_OPTIONS: 'chatdoc_retrieval_options',
   API_BASE_URL: 'apiBaseUrl'
 } as const;
 
@@ -57,6 +58,30 @@ export const storage = {
     }
   },
 
+  // Retrieval Options Management
+  getRetrievalOptions(): RetrievalOptions {
+    try {
+      const stored = localStorage.getItem(STORAGE_KEYS.RETRIEVAL_OPTIONS);
+      if (!stored) return {};
+      return JSON.parse(stored);
+    } catch (error) {
+      console.error('Error reading retrieval options:', error);
+      return {};
+    }
+  },
+
+  saveRetrievalOptions(options: RetrievalOptions): void {
+    try {
+      localStorage.setItem(STORAGE_KEYS.RETRIEVAL_OPTIONS, JSON.stringify(options));
+    } catch (error) {
+      console.error('Error saving retrieval options:', error);
+    }
+  },
+
+  clearRetrievalOptions(): void {
+    localStorage.removeItem(STORAGE_KEYS.RETRIEVAL_OPTIONS);
+  },
+
   // BYOK Keys Management
   getBYOKKeys(): BYOKConfig | null {
     try {
@@ -98,7 +123,6 @@ export const storage = {
   },
 
   scheduleNextCleanup(): void {
-    // Calculate milliseconds until next midnight
     const now = new Date();
     const tomorrow = new Date(now);
     tomorrow.setDate(tomorrow.getDate() + 1);
@@ -107,52 +131,8 @@ export const storage = {
 
     setTimeout(() => {
       this.cleanupExpiredEntries();
-      // Schedule the next cleanup (24 hours from now)
       this.scheduleNextCleanup();
     }, msUntilMidnight);
-  },
-
-  // Context composition for chat
-  composeContextFromHistory(uploadId: string, newQuestion: string): string {
-    const history = this.getChatHistory();
-    const entry = history.entries.find(e => e.upload_id === uploadId);
-    
-    if (!entry || entry.chats.length === 0) {
-      return newQuestion;
-    }
-
-    // Take last 4 turns (8 messages: 4 user + 4 assistant)
-    const recentChats = entry.chats.slice(-8);
-    
-    if (recentChats.length === 0) {
-      return newQuestion;
-    }
-
-    const contextParts = ['Conversation history:'];
-    
-    for (const chat of recentChats) {
-      const label = chat.role === 'user' ? 'User' : 'Assistant';
-      contextParts.push(`${label}: ${chat.text}`);
-    }
-
-    contextParts.push(`\n\nNew question: ${newQuestion}`);
-    
-    const composed = contextParts.join('\n');
-    
-    // Trim if too long (rough estimate: 4000 chars)
-    if (composed.length > 4000) {
-      // Take fewer turns if needed
-      const shorterChats = entry.chats.slice(-4); // Last 2 turns
-      const shorterContext = [
-        'Conversation history:',
-        ...shorterChats.map(chat => `${chat.role === 'user' ? 'User' : 'Assistant'}: ${chat.text}`),
-        `\n\nNew question: ${newQuestion}`
-      ].join('\n');
-      
-      return shorterContext.length > 4000 ? newQuestion : shorterContext;
-    }
-
-    return composed;
   },
 
   // Export/Backup
@@ -178,8 +158,6 @@ export const storage = {
 
 // Initialize cleanup scheduler when module loads
 if (typeof window !== 'undefined') {
-  // Run initial cleanup
   storage.cleanupExpiredEntries();
-  // Schedule future cleanups
   storage.scheduleNextCleanup();
 }
