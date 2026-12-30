@@ -1,4 +1,5 @@
 import axios from "axios";
+import { readResponseStream, type PipelineStatus } from "./event-stream";
 
 // Default API base URL comes from VITE_API_BASE_URL (no hardcoded backend URL).
 export const DEFAULT_API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
@@ -31,6 +32,10 @@ export interface UploadResponse {
   embedding_model: string;
   embedding_dim: number;
   collection_name: string;
+  ocr_pages?: number;
+  ocr_skipped_pages?: number;
+  ocr_unreadable_pages?: number;
+  ocr_unavailable?: boolean;
 }
 
 export interface ChatTurn {
@@ -126,7 +131,7 @@ export interface PublicConfig {
   collection_name: string;
   retrieval_defaults: Required<RetrievalOptions>;
   chunking: { chunk_size_tokens: number; chunk_overlap_tokens: number };
-  limits?: { max_files_per_chat: number; max_file_size_mb: number };
+  limits?: { max_files_per_chat: number; max_file_size_mb: number; ocr_page_limit?: number };
   schema_version: string;
 }
 
@@ -180,6 +185,10 @@ export interface UploadedFile {
   embedding_model?: string;
   embedding_dim?: number;
   collection_name?: string;
+  ocr_pages?: number;
+  ocr_skipped_pages?: number;
+  ocr_unreadable_pages?: number;
+  ocr_unavailable?: boolean;
   uploaded_at: string;
 }
 
@@ -225,25 +234,47 @@ export const apiMethods = {
   },
 
   async getConfig(): Promise<PublicConfig> {
-    const response = await api.get<PublicConfig>("/config");
+    const response = await api.get<PublicConfig>("/config", { timeout: 75000 });
+    if (!response.data?.limits) throw new Error("Could not read server settings.");
     return response.data;
   },
 
-  async uploadFile(file: File, overrides?: Partial<BYOKConfig>): Promise<UploadResponse> {
+  async uploadFile(
+    file: File,
+    overrides: Partial<BYOKConfig> | undefined,
+    onStatus: (status: PipelineStatus) => void,
+  ): Promise<UploadResponse> {
     const formData = new FormData();
     formData.append("file", file);
     for (const [key, value] of Object.entries(overridePayload(overrides))) {
       formData.append(key, value);
     }
-    const response = await api.post<UploadResponse>("/upload", formData, {
-      headers: { "Content-Type": "multipart/form-data" },
+    const response = await fetch(`${getApiBaseUrl()}/upload`, {
+      method: "POST",
+      headers: { Accept: "text/event-stream" },
+      body: formData,
     });
-    return response.data;
+    return readResponseStream<UploadResponse>(response, (event, data) => {
+      if (event === "status") onStatus(data as PipelineStatus);
+    });
   },
 
-  async query(request: QueryRequest): Promise<QueryResponse> {
-    const response = await api.post<QueryResponse>("/query", request);
-    const data = response.data as unknown as Record<string, unknown>;
+  async query(
+    request: QueryRequest,
+    onStatus: (status: PipelineStatus) => void,
+    onDelta: (text: string) => void,
+    signal: AbortSignal,
+  ): Promise<QueryResponse> {
+    const response = await fetch(`${getApiBaseUrl()}/query`, {
+      method: "POST",
+      headers: { Accept: "text/event-stream", "Content-Type": "application/json" },
+      body: JSON.stringify(request),
+      signal,
+    });
+    const data = await readResponseStream<Record<string, unknown>>(response, (event, payload) => {
+      if (event === "status") onStatus(payload as PipelineStatus);
+      if (event === "delta") onDelta((payload as { text: string }).text);
+    });
     const answerRaw = data?.answer ?? data?.message;
     const answer =
       typeof answerRaw === "string"

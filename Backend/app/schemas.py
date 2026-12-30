@@ -109,3 +109,7 @@ class UploadResponse(BaseModel):
     embedding_model: str
     embedding_dim: int
     collection_name: str
+    ocr_pages: int = 0
+    ocr_skipped_pages: int = 0
+    ocr_unreadable_pages: int = 0
+    ocr_unavailable: bool = False

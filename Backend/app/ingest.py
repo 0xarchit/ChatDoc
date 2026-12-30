@@ -7,17 +7,10 @@ from dataclasses import dataclass
 from io import BytesIO
 from typing import Iterable
 
-import pandas as pd
+from .ocr import IMAGE_EXTENSIONS, OCRStats, scan_image, scan_pdf
+from .streaming import finish, status
 
-try:  # maintained fork first, legacy fallback
-    from pypdf import PdfReader
-except ImportError:  # pragma: no cover
-    from PyPDF2 import PdfReader
-
-from docx import Document as DocxDocument
-from pptx import Presentation
-
-SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".csv", ".xlsx", ".pptx", ".docx"}
+SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".csv", ".xlsx", ".pptx", ".docx"} | IMAGE_EXTENSIONS
 
 _TOKEN_RE = re.compile(r"\w+|[^\w\s]")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
@@ -43,34 +36,42 @@ def count_tokens(text: str) -> int:
 
 
 def extract_pages(content: bytes, filename: str) -> list[ExtractedPage]:
-    ext = os.path.splitext(filename or "")[1].lower()
-    pages: list[ExtractedPage] = []
+    return finish(extraction_events(content, filename, OCRStats()))
 
+
+def extraction_events(content: bytes, filename: str, ocr: OCRStats):
+    ext = os.path.splitext(filename or "")[1].lower()
     if ext == ".pdf":
-        reader = PdfReader(BytesIO(content))
-        for i, page in enumerate(reader.pages, start=1):
-            try:
-                text = page.extract_text() or ""
-            except Exception:
-                text = ""
-            if text.strip():
-                pages.append(ExtractedPage(page=i, text=text))
-    elif ext == ".txt":
+        pairs = yield from scan_pdf(content, ocr)
+        return [ExtractedPage(number, text) for number, text in pairs]
+    if ext in IMAGE_EXTENSIONS:
+        text = yield from scan_image(content, ocr)
+        return [ExtractedPage(1, text)] if text else []
+
+    yield status("extracting")
+    pages: list[ExtractedPage] = []
+    if ext == ".txt":
         text = _decode_text(content)
         if text.strip():
             pages.append(ExtractedPage(page=1, text=text))
     elif ext == ".csv":
+        import pandas as pd
+
         df = pd.read_csv(BytesIO(content))
         text = df.to_string()
         if text.strip():
             pages.append(ExtractedPage(page=1, text=text))
     elif ext == ".xlsx":
+        import pandas as pd
+
         sheets = pd.read_excel(BytesIO(content), sheet_name=None)
         for i, (_name, df) in enumerate(sheets.items(), start=1):
             text = df.to_string()
             if text.strip():
                 pages.append(ExtractedPage(page=i, text=text))
     elif ext == ".pptx":
+        from pptx import Presentation
+
         prs = Presentation(BytesIO(content))
         for i, slide in enumerate(prs.slides, start=1):
             parts: list[str] = []
@@ -84,6 +85,8 @@ def extract_pages(content: bytes, filename: str) -> list[ExtractedPage]:
             if text.strip():
                 pages.append(ExtractedPage(page=i, text=text))
     elif ext == ".docx":
+        from docx import Document as DocxDocument
+
         doc = DocxDocument(BytesIO(content))
         parts = [p.text for p in doc.paragraphs if p.text and p.text.strip()]
         for table in doc.tables:

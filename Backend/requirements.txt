@@ -10,7 +10,8 @@ httpx==0.28.1
 pymilvus==2.6.0
 
 # Document parsing
-pypdf>=5.0,<7
+pypdfium2>=4.30,<6
+Pillow>=11,<13
 pandas==2.3.2
 openpyxl==3.1.5
 python-pptx==1.0.2

@@ -14,7 +14,7 @@ WORKDIR /app
 # System certs for HTTPS; avoid build tools to keep image small
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
-  ca-certificates \
+  ca-certificates tesseract-ocr tesseract-ocr-eng \
   && rm -rf /var/lib/apt/lists/*
 
 # Pre-copy requirements for better layer caching
@@ -34,4 +34,4 @@ USER appuser
 EXPOSE 8000
 
 # Start the server
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port \"${PORT:-8000}\""]

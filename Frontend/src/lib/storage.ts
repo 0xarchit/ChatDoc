@@ -180,21 +180,21 @@ export const storage = {
     });
   },
 
-  addChatMessage(folderId: string, chatId: string, message: ChatMessage): void {
+  addChatExchange(folderId: string, chatId: string, question: ChatMessage, answer: ChatMessage): void {
     this.updateFolder(folderId, folder => ({
       ...folder,
       chats: folder.chats.map(chat => {
         if (chat.id !== chatId) return chat;
-        const messages = [...chat.messages, message];
+        const messages = [...chat.messages, question, answer];
         const title =
-          chat.title === 'New chat' && message.role === 'user'
-            ? message.text.trim().slice(0, 42) || 'New chat'
+          chat.title === 'New chat'
+            ? question.text.trim().slice(0, 42) || 'New chat'
             : chat.title;
         return {
           ...chat,
           title,
           messages,
-          updated_at: message.ts,
+          updated_at: answer.ts,
         };
       }),
     }));

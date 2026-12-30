@@ -20,7 +20,7 @@ const Shell = () => {
   const isDashboard = location.pathname.startsWith('/dashboard');
   return (
     <div className="min-h-screen bg-background flex flex-col">
-      <Header />
+      {!isDashboard && <Header />}
       <div className="flex-1">
         <Routes>
           <Route path="/" element={<Landing />} />

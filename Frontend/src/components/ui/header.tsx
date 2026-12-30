@@ -1,41 +1,37 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, NavLink } from 'react-router-dom';
+import { ArrowUpRight, BookOpen, Menu } from 'lucide-react';
 import { Button } from './button';
-import { MainNavigation, MobileNavigation } from './navigation';
-import { Sheet, SheetContent, SheetTrigger } from './sheet';
-import { Menu, FileText } from 'lucide-react';
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from './sheet';
+
+const links = [
+  { href: '/about', title: 'About' },
+  { href: '/privacy', title: 'Privacy' },
+  { href: '/contact', title: 'Contact' },
+];
 
 export function Header() {
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-
+  const [open, setOpen] = useState(false);
   return (
-    <header className="sticky top-0 z-50 w-full border-b border-border/80 bg-background/90 backdrop-blur-md">
-      <div className="container flex h-16 items-center justify-between">
-        <Link to="/" className="group flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-[10px] bg-primary text-primary-foreground shadow-[0_6px_16px_-8px_hsl(var(--primary))] transition-transform group-hover:-rotate-3">
-            <FileText className="h-5 w-5" />
-          </div>
-          <div className="leading-none">
-            <span className="font-display block text-[1.35rem] font-medium tracking-tight text-foreground">
-              ChatDoc<span className="text-accent">.</span>
-            </span>
-            <span className="eyebrow mt-0.5 block text-[9px]">Policy Desk</span>
-          </div>
+    <header className="desk-site-header">
+      <div className="desk-site-header-inner">
+        <Link to="/" className="desk-brand">
+          <span><BookOpen size={20} strokeWidth={1.75} aria-hidden="true" /></span>
+          ChatDoc
         </Link>
-
-        <div className="hidden md:block">
-          <MainNavigation />
-        </div>
-
-        <div className="md:hidden">
-          <Sheet open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
-            <SheetTrigger asChild>
-              <Button variant="ghost" size="sm">
-                <Menu className="h-5 w-5" />
-              </Button>
-            </SheetTrigger>
-            <SheetContent side="right">
-              <MobileNavigation />
+        <nav className="hidden items-center gap-7 sm:flex" aria-label="Site navigation">
+          {links.map(link => <NavLink key={link.href} to={link.href} className="text-sm hover:text-primary">{link.title}</NavLink>)}
+          <Button asChild size="sm" variant="outline"><Link to="/dashboard">Workspace <ArrowUpRight size={15} className="ml-2" /></Link></Button>
+        </nav>
+        <div className="sm:hidden">
+          <Sheet open={open} onOpenChange={setOpen}>
+            <SheetTrigger asChild><Button size="icon" variant="outline" aria-label="Open navigation"><Menu size={20} /></Button></SheetTrigger>
+            <SheetContent>
+              <SheetHeader><SheetTitle>Navigation</SheetTitle><SheetDescription className="sr-only">Go to another ChatDoc page.</SheetDescription></SheetHeader>
+              <nav className="mt-6 grid gap-4" aria-label="Site navigation">
+                {[{ href: '/dashboard', title: 'Workspace' }, ...links].map(link =>
+                  <NavLink key={link.href} to={link.href} onClick={() => setOpen(false)}>{link.title}</NavLink>)}
+              </nav>
             </SheetContent>
           </Sheet>
         </div>

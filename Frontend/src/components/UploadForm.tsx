@@ -1,22 +1,24 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback } from 'react';
 import { useDropzone } from 'react-dropzone';
+import { UploadCloud, AlertCircle, ArrowUpRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Progress } from '@/components/ui/progress';
-import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Upload, FileText, AlertCircle, Files } from 'lucide-react';
-import toast from 'react-hot-toast';
+import { UploadProgress, type UploadActivity } from '@/components/UploadProgress';
 
 interface UploadFormProps {
   onUpload: (files: File[]) => Promise<void>;
   isUploading: boolean;
-  uploadProgress: number;
-  maxFiles?: number;
-  maxCombinedMb?: number;
+  uploadActivity: UploadActivity | null;
+  maxFiles: number;
+  maxCombinedMb: number;
   compact?: boolean;
+  error?: string;
+  disabled?: boolean;
 }
 
 const ALLOWED_FILE_TYPES = {
   'application/pdf': ['.pdf'],
+  'image/png': ['.png'],
+  'image/jpeg': ['.jpg', '.jpeg'],
   'text/plain': ['.txt'],
   'text/csv': ['.csv'],
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
@@ -25,108 +27,49 @@ const ALLOWED_FILE_TYPES = {
 };
 
 export function UploadForm({
-  onUpload,
-  isUploading,
-  uploadProgress,
-  maxFiles = 3,
-  maxCombinedMb = 20,
-  compact = false,
+  onUpload, isUploading, uploadActivity, maxFiles, maxCombinedMb, compact, error, disabled,
 }: UploadFormProps) {
-  const maxCombinedBytes = maxCombinedMb * 1024 * 1024;
-
-  const onDrop = useCallback(async (acceptedFiles: File[]) => {
-    const files = acceptedFiles.slice(0, maxFiles);
-    if (!files.length) return;
-    if (acceptedFiles.length > maxFiles) {
-      toast.error(`You can upload up to ${maxFiles} document(s) at a time`);
-      return;
-    }
-    const combined = files.reduce((sum, f) => sum + f.size, 0);
-    if (combined > maxCombinedBytes) {
-      toast.error(`Combined size too large (max ${maxCombinedMb} MB)`);
-      return;
-    }
-    try {
-      await onUpload(files);
-    } catch (error) {
-      // handled by parent
-    }
-  }, [onUpload, maxFiles, maxCombinedBytes, maxCombinedMb]);
-
-  const { getRootProps, getInputProps, isDragActive, fileRejections } = useDropzone({
+  const maxSize = Math.floor(maxCombinedMb * 1024 * 1024);
+  const onDrop = useCallback(async (files: File[], rejections: unknown[]) => {
+    if (!files.length || rejections.length) return;
+    await onUpload(files);
+  }, [onUpload]);
+  const { getRootProps, getInputProps, open, isDragActive, fileRejections } = useDropzone({
     onDrop,
     accept: ALLOWED_FILE_TYPES,
-    maxSize: maxCombinedBytes,
+    maxSize,
     maxFiles,
-    multiple: true,
-    disabled: isUploading,
+    noClick: true,
+    noKeyboard: true,
+    disabled: isUploading || disabled,
   });
 
-  const rejectionItems = useMemo(
-    () =>
-      fileRejections.map(({ file, errors }) => (
-        <div key={file.name} className="text-xs leading-relaxed">
-          <span className="font-medium">{file.name}</span>
-          <span className="text-muted-foreground"> — {errors.map(e => e.message).join(', ')}</span>
-        </div>
-      )),
-    [fileRejections]
-  );
-
   return (
-    <div className="space-y-3">
-      <div
-        {...getRootProps()}
-        className={`group relative cursor-pointer rounded-xl border-2 border-dashed transition-all duration-200 ${
-          isDragActive
-            ? 'border-accent bg-accent/5 scale-[1.01]'
-            : 'border-border bg-card/70 hover:border-primary/50 hover:bg-card'
-        } ${isUploading ? 'opacity-60 cursor-not-allowed' : ''}`}
-      >
-        <input {...getInputProps()} />
-        <div className={`flex flex-col items-center text-center ${compact ? 'gap-2 px-4 py-5' : 'gap-4 px-6 py-10'}`}>
-          <div className={`rounded-full border border-border bg-muted/60 flex items-center justify-center transition-transform group-hover:-translate-y-0.5 ${compact ? 'h-9 w-9' : 'h-14 w-14'}`}>
-            {isDragActive ? (
-              <Upload className={`${compact ? 'h-4 w-4' : 'h-6 w-6'} text-accent`} />
-            ) : (
-              <Files className={`${compact ? 'h-4 w-4' : 'h-6 w-6'} text-primary`} />
-            )}
-          </div>
+    <div>
+      {isUploading ? <UploadProgress activity={uploadActivity} /> : (
+        <div {...getRootProps({ className: 'drop-zone' + (isDragActive ? ' drop-zone-active' : '') + (compact ? ' drop-zone-compact' : '') })}>
+          <input {...getInputProps({ 'aria-label': 'Choose documents' })} />
+          <div className="desk-icon drop-icon"><UploadCloud size={25} strokeWidth={1.6} aria-hidden="true" /></div>
           <div>
-            <h3 className={`font-display font-medium tracking-tight text-foreground ${compact ? 'text-base' : 'text-2xl'}`}>
-              {isDragActive ? 'Release to upload' : compact ? 'Add documents' : 'Upload documents'}
-            </h3>
-            <p className={`text-muted-foreground ${compact ? 'text-xs mt-0.5' : 'text-sm mt-1.5'}`}>
-              Drag &amp; drop or click to browse
-            </p>
-            <p className={`text-muted-foreground/80 font-code ${compact ? 'text-[10px] mt-1' : 'text-xs mt-2'}`}>
-              PDF · TXT · CSV · XLSX · PPTX · DOCX — up to {maxFiles} file(s), {maxCombinedMb} MB combined
-            </p>
+            <p className="font-semibold text-lg">{isDragActive ? 'Release to upload' : 'Drag and drop your files here'}</p>
+            <p className="mt-1 text-sm text-muted-foreground">PDF, PNG, JPG, DOCX, PPTX, XLSX, CSV, TXT</p>
           </div>
-          {!isDragActive && !isUploading && !compact && (
-            <Button variant="outline" size="sm" type="button" className="mt-1">
-              <FileText className="mr-2 h-4 w-4" />
-              Browse files
-            </Button>
-          )}
-        </div>
-      </div>
-
-      {isUploading && (
-        <div className="space-y-1.5 px-1 animate-fade-up">
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-muted-foreground">Extracting, chunking &amp; embedding…</span>
-            <span className="font-code text-foreground">{uploadProgress}%</span>
-          </div>
-          <Progress value={uploadProgress} className="h-1.5" />
+          <Button type="button" className="gap-2" onClick={open} disabled={disabled}>
+            Browse files <ArrowUpRight size={15} aria-hidden="true" />
+          </Button>
+          <p className="text-xs text-muted-foreground">Up to {maxFiles} {maxFiles === 1 ? 'file' : 'files'} · {maxCombinedMb.toFixed(maxCombinedMb % 1 ? 1 : 0)} MB combined</p>
         </div>
       )}
-
-      {rejectionItems.length > 0 && (
-        <Alert className="border-destructive/40 bg-destructive/5">
-          <AlertCircle className="h-4 w-4 text-destructive" />
-          <AlertDescription className="text-xs">{rejectionItems}</AlertDescription>
-        </Alert>
+      {(error || fileRejections.length > 0) && (
+        <div role="alert" className="desk-error mt-3">
+          <AlertCircle size={17} className="shrink-0" aria-hidden="true" />
+          <div className="min-w-0 break-words">
+            {error && <p>{error}</p>}
+            {fileRejections.map(({ file, errors }) => (
+              <p key={file.name}>{file.name} · {errors.map(item => item.code === 'file-too-large' ? 'File exceeds the size limit' : item.code === 'file-invalid-type' ? 'Unsupported file type' : item.message).join(', ')}</p>
+            ))}
+          </div>
+        </div>
       )}
     </div>
   );

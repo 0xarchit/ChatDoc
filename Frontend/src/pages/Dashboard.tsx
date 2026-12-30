@@ -1,8 +1,10 @@
-import { useState, useEffect, useMemo, type ReactNode } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import type { UploadActivity } from '@/components/UploadProgress';
+import type { PipelineStatus } from '@/lib/event-stream';
 import { UploadForm } from '@/components/UploadForm';
 import { ChatWindow } from '@/components/ChatWindow';
 import { HistorySidebar } from '@/components/HistorySidebar';
@@ -16,7 +18,7 @@ import {
   UploadedFile,
 } from '@/lib/api';
 import { storage, createFolderEntry } from '@/lib/storage';
-import { Menu, Layers, SearchCheck, MessagesSquare, FileStack, ChevronRight } from 'lucide-react';
+import { Menu, FolderOpen, ScanLine, Quote, ChevronRight, FileStack } from 'lucide-react';
 import { useIsMobile } from '@/hooks/use-mobile';
 import toast from 'react-hot-toast';
 
@@ -30,11 +32,25 @@ function folderNameFromFiles(files: File[]): string {
   return `${baseName(files[0].name)} +${files.length - 1}`;
 }
 
+interface LiveChat {
+  chatId: string;
+  question: string;
+  text: string;
+  status: PipelineStatus;
+}
+
+const EMPTY_FOLDERS = [] as NonNullable<ReturnType<typeof storage.getWorkspace>>['folders'];
+
 export default function Dashboard() {
   const isMobile = useIsMobile();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [currentBYOKKeys, setCurrentBYOKKeys] = useState<BYOKConfig | null>(null);
-  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadActivity, setUploadActivity] = useState<UploadActivity | null>(null);
+  const [uploadError, setUploadError] = useState('');
+  const uploading = useRef(false);
+  const [liveChat, setLiveChat] = useState<LiveChat | null>(null);
+  const [chatError, setChatError] = useState<{ chatId: string; message: string } | null>(null);
+  const chatRequest = useRef<AbortController | null>(null);
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
@@ -44,7 +60,7 @@ export default function Dashboard() {
   const [inspectOpen, setInspectOpen] = useState(false);
 
   // Public (non-secret) backend config for limits
-  const { data: publicConfig } = useQuery({
+  const { data: publicConfig, isError: configFailed, isPending: configPending, refetch: refreshConfig } = useQuery({
     queryKey: ['public-config'],
     queryFn: () => apiMethods.getConfig(),
     staleTime: 5 * 60 * 1000,
@@ -52,6 +68,7 @@ export default function Dashboard() {
   });
   const maxFiles = publicConfig?.limits?.max_files_per_chat ?? 3;
   const maxMb = publicConfig?.limits?.max_file_size_mb ?? 20;
+  const ocrLimit = publicConfig?.limits?.ocr_page_limit ?? 20;
 
   // Workspace from localStorage
   const { data: workspace, refetch } = useQuery({
@@ -59,7 +76,9 @@ export default function Dashboard() {
     queryFn: () => storage.getWorkspace(),
     staleTime: 0,
   });
-  const folders = workspace?.folders || [];
+  const folders = workspace?.folders ?? EMPTY_FOLDERS;
+
+  useEffect(() => () => chatRequest.current?.abort(), []);
 
   useEffect(() => {
     setCurrentBYOKKeys(storage.getBYOKKeys());
@@ -92,11 +111,18 @@ export default function Dashboard() {
     files: File[],
     overrides: Partial<BYOKConfig> | undefined
   ): Promise<UploadedFile[]> => {
+    if (uploading.current) throw new Error('Wait for the current upload to finish.');
+    uploading.current = true;
+    setUploadError('');
     const uploaded: UploadedFile[] = [];
     try {
       for (let i = 0; i < files.length; i++) {
-        setUploadProgress(Math.max(8, Math.round((i / files.length) * 100)));
-        const res = await apiMethods.uploadFile(files[i], overrides);
+        const file = files[i];
+        const update = (status: PipelineStatus) => setUploadActivity({
+          filename: file.name, fileIndex: i + 1, files: files.length, status,
+        });
+        update({ stage: 'sending' });
+        const res = await apiMethods.uploadFile(file, overrides, update);
         uploaded.push({
           upload_id: res.upload_id,
           filename: res.filename || files[i].name,
@@ -106,9 +132,12 @@ export default function Dashboard() {
           embedding_model: res.embedding_model,
           embedding_dim: res.embedding_dim,
           collection_name: res.collection_name,
+          ocr_pages: res.ocr_pages,
+          ocr_skipped_pages: res.ocr_skipped_pages,
+          ocr_unreadable_pages: res.ocr_unreadable_pages,
+          ocr_unavailable: res.ocr_unavailable,
           uploaded_at: new Date().toISOString(),
         });
-        setUploadProgress(Math.round(((i + 1) / files.length) * 100));
       }
       return uploaded;
     } catch (error) {
@@ -122,23 +151,26 @@ export default function Dashboard() {
       }
       throw error;
     } finally {
-      setUploadProgress(0);
+      uploading.current = false;
+      setUploadActivity(null);
     }
   };
 
-  const reportUploadError = (error: any) => {
-    console.error('Upload error:', error);
-    const detail = error?.response?.data?.detail;
-    const status = error?.response?.status;
-    if (status === 413) toast.error(typeof detail === 'string' ? detail : 'File too large');
-    else if (status === 400) toast.error(typeof detail === 'string' ? detail : 'Invalid file or extraction failed');
-    else if (status === 503 || status === 502) toast.error(typeof detail === 'string' ? detail : 'Backend/provider error');
-    else toast.error(typeof detail === 'string' ? detail : 'Upload failed. Please try again.');
+  const reportUploadError = (error: unknown) => {
+    setUploadError(error instanceof Error ? error.message : 'Upload failed. Please try again.');
+  };
+
+  const checkUploadLimits = (files: File[], remaining = maxFiles, available = maxMb) => {
+    if (files.length > remaining) throw new Error(`Choose up to ${remaining} files.`);
+    if (files.reduce((sum, file) => sum + file.size, 0) > available * 1024 * 1024) {
+      throw new Error(`These files exceed the combined size limit of ${available.toFixed(1)} MB.`);
+    }
   };
 
   // Create a new folder from 1..N files
   const createFolderMutation = useMutation({
     mutationFn: async ({ files }: { files: File[] }) => {
+      checkUploadLimits(files);
       const overrides = storage.getBYOKKeys() || undefined;
       const uploaded = await uploadFileList(files, overrides);
       const folder = createFolderEntry(folderNameFromFiles(files), uploaded, overrides);
@@ -163,7 +195,10 @@ export default function Dashboard() {
   const addDocsMutation = useMutation({
     mutationFn: async ({ folderId, files }: { folderId: string; files: File[] }) => {
       const folder = storage.getWorkspace().folders.find(f => f.id === folderId);
-      const overrides = folder?.overrides || storage.getBYOKKeys() || undefined;
+      if (!folder) throw new Error('This folder is no longer available.');
+      const used = folder.documents.reduce((sum, doc) => sum + (doc.size || 0), 0);
+      checkUploadLimits(files, maxFiles - folder.documents.length, maxMb - used / 1024 ** 2);
+      const overrides = folder.overrides || storage.getBYOKKeys() || undefined;
       const uploaded = await uploadFileList(files, overrides);
       storage.updateFolder(folderId, f => ({
         ...f,
@@ -179,75 +214,11 @@ export default function Dashboard() {
     onError: reportUploadError,
   });
 
-  // Send message
-  const sendMessageMutation = useMutation({
-    mutationFn: async ({
-      uploadIds,
-      message,
-      overrides,
-      history,
-    }: {
-      folderId: string;
-      chatId: string;
-      uploadIds: string[];
-      message: string;
-      overrides?: Partial<BYOKConfig>;
-      history: ChatTurn[];
-    }) => {
-      const retrieval = storage.getRetrievalOptions();
-      const response = await apiMethods.query({
-        question: message,
-        upload_ids: uploadIds,
-        history,
-        retrieval: Object.keys(retrieval).length ? retrieval : undefined,
-        explain: true,
-        ...(overrides || {}),
-      });
-      return { response, originalMessage: message };
-    },
-    onMutate: ({ folderId, chatId, message }) => {
-      const userMessage: ChatMessage = {
-        role: 'user',
-        text: message,
-        ts: new Date().toISOString(),
-      };
-      storage.addChatMessage(folderId, chatId, userMessage);
-      refetch();
-    },
-    onSuccess: ({ response }, { folderId, chatId }) => {
-      const assistantMessage: ChatMessage = {
-        role: 'assistant',
-        text: response.answer,
-        ts: new Date().toISOString(),
-        citations: response.citations,
-        retrieval: response.retrieval ?? null,
-        timings_ms: response.timings_ms,
-        trace_id: response.trace_id,
-      };
-      storage.addChatMessage(folderId, chatId, assistantMessage);
-      refetch();
-      if (response.retrieval || response.citations.length > 0) {
-        setInspectMessage(assistantMessage);
-        setInspectCitation(null);
-        setInspectOpen(true);
-      }
-    },
-    onError: (error: any) => {
-      console.error('Query error:', error);
-      const detail = error?.response?.data?.detail;
-      const status = error?.response?.status;
-      if (status === 503 || status === 502) {
-        toast.error(typeof detail === 'string' ? detail : 'Backend/provider error');
-      } else {
-        toast.error(typeof detail === 'string' ? detail : 'Failed to get response. Please try again.');
-      }
-    },
-  });
-
   // Delete folder (all documents + chats)
   const deleteFolderMutation = useMutation({
     mutationFn: async (folderId: string) => {
       const folder = storage.getWorkspace().folders.find(f => f.id === folderId);
+      if (folder?.chats.some(chat => chat.id === liveChat?.chatId)) chatRequest.current?.abort();
       if (folder) {
         for (const doc of folder.documents) {
           try {
@@ -296,26 +267,55 @@ export default function Dashboard() {
   };
 
   const handleDeleteChat = (folderId: string, chatId: string) => {
+    if (liveChat?.chatId === chatId) chatRequest.current?.abort();
     storage.deleteChat(folderId, chatId);
     if (activeChatId === chatId) setActiveChatId(null);
     refetch();
   };
 
   const handleSendMessage = async (message: string) => {
-    if (!selectedFolder || !activeChat) return;
-    const latestFolder = storage.getWorkspace().folders.find(f => f.id === selectedFolder.id) || selectedFolder;
-    const latestChat = latestFolder.chats.find(c => c.id === activeChat.id) || activeChat;
-    const history: ChatTurn[] = latestChat.messages
-      .slice(-8)
-      .map(m => ({ role: m.role, content: m.text }));
-    await sendMessageMutation.mutateAsync({
-      folderId: selectedFolder.id,
-      chatId: activeChat.id,
-      uploadIds: latestFolder.documents.map(d => d.upload_id),
-      message,
-      overrides: latestFolder.overrides || storage.getBYOKKeys() || undefined,
-      history,
-    });
+    if (!selectedFolder || !activeChat || chatRequest.current) return;
+    const folder = storage.getWorkspace().folders.find(f => f.id === selectedFolder.id) || selectedFolder;
+    const chat = folder.chats.find(c => c.id === activeChat.id) || activeChat;
+    const history: ChatTurn[] = chat.messages.slice(-8).map(m => ({ role: m.role, content: m.text }));
+    const controller = new AbortController();
+    chatRequest.current = controller;
+    const createdAt = new Date().toISOString();
+    setChatError(null);
+    setLiveChat({ chatId: chat.id, text: '', question: message, status: { stage: 'connecting' } });
+
+    try {
+      const retrieval = storage.getRetrievalOptions();
+      const response = await apiMethods.query({
+        question: message,
+        upload_ids: folder.documents.map(doc => doc.upload_id),
+        history,
+        retrieval: Object.keys(retrieval).length ? retrieval : undefined,
+        explain: true,
+        ...(folder.overrides || storage.getBYOKKeys() || {}),
+      }, status => setLiveChat(current => current && { ...current, status }),
+      text => setLiveChat(current => current && { ...current, text: current.text + text }),
+      controller.signal);
+      storage.addChatExchange(folder.id, chat.id, { role: 'user', text: message, ts: createdAt }, {
+        role: 'assistant',
+        text: response.answer,
+        ts: new Date().toISOString(),
+        citations: response.citations,
+        retrieval: response.retrieval ?? null,
+        timings_ms: response.timings_ms,
+        trace_id: response.trace_id,
+      });
+      await refetch();
+    } catch (error) {
+      setChatError({
+        chatId: chat.id,
+        message: controller.signal.aborted ? 'Answer stopped.' : error instanceof Error ? error.message : 'Could not answer. Please try again.',
+      });
+      throw error;
+    } finally {
+      chatRequest.current = null;
+      setLiveChat(null);
+    }
   };
 
   const handleInspectMessage = (message: ChatMessage, citationIndex?: number) => {
@@ -351,13 +351,21 @@ export default function Dashboard() {
     ? selectedFolder.documents.reduce((sum, d) => sum + (d.size || 0), 0) / (1024 * 1024)
     : 0;
   const remainingSlots = selectedFolder ? Math.max(0, maxFiles - selectedFolder.documents.length) : maxFiles;
-  const remainingMb = Math.max(1, Math.floor(maxMb - existingMb));
+  const remainingMb = Math.max(0, maxMb - existingMb);
+  const uploadBusy = createFolderMutation.isPending || addDocsMutation.isPending;
+  const startFolder = async (files: File[]) => {
+    try {
+      await createFolderMutation.mutateAsync({ files });
+    } catch {
+      // UploadForm displays the mutation error.
+    }
+  };
 
   return (
-    <div className="h-[calc(100vh-4rem)] flex bg-background paper-surface text-foreground overflow-hidden">
+    <div className="desk-shell">
       {/* Desktop sidebar */}
       {!isMobile && (
-        <div className="w-[320px] flex-shrink-0 h-full">
+        <div className="desk-rail">
           <HistorySidebar
             folders={folders}
             selectedFolderId={selectedFolderId}
@@ -367,7 +375,7 @@ export default function Dashboard() {
             onNewChat={handleNewChat}
             onDeleteChat={handleDeleteChat}
             onDeleteFolder={(id) => deleteFolderMutation.mutate(id)}
-            onNewFolder={() => setNewFolderOpen(true)}
+            onNewFolder={() => { setUploadError(''); setNewFolderOpen(true); }}
             onExport={handleExport}
             onClearExpired={handleClearExpired}
             expiredCount={expiredCount}
@@ -378,9 +386,10 @@ export default function Dashboard() {
       {/* Mobile sidebar */}
       {isMobile && (
         <Sheet open={sidebarOpen} onOpenChange={setSidebarOpen}>
-          <SheetContent side="left" className="p-0 w-[86vw] sm:w-[340px] border-r-0">
+          <SheetContent side="left" className="p-0 w-[86vw] sm:w-[340px] border-r-0 [&>button]:text-white">
             <SheetHeader className="sr-only">
               <SheetTitle>Workspace library</SheetTitle>
+              <SheetDescription>Browse folders, documents, and chats.</SheetDescription>
             </SheetHeader>
             <HistorySidebar
               folders={folders}
@@ -393,6 +402,7 @@ export default function Dashboard() {
               onDeleteFolder={(id) => deleteFolderMutation.mutate(id)}
               onNewFolder={() => {
                 setSidebarOpen(false);
+                setUploadError('');
                 setNewFolderOpen(true);
               }}
               onExport={handleExport}
@@ -403,165 +413,110 @@ export default function Dashboard() {
         </Sheet>
       )}
 
-      {/* Main column */}
-      <div className="flex-1 min-w-0 flex flex-col min-h-0">
-        {/* Top bar */}
-        <div className="h-12 flex items-center justify-between px-4 border-b border-border/70 bg-background/50 backdrop-blur-sm flex-shrink-0">
-          <div className="flex items-center gap-2 min-w-0 text-xs">
+      <main className="desk-main">
+        <div className="desk-toolbar">
+          <div className="flex min-w-0 items-center gap-2 text-sm">
             {isMobile && (
-              <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => setSidebarOpen(true)}>
-                <Menu className="h-4 w-4" />
+              <Button variant="ghost" size="icon" className="shrink-0" onClick={() => setSidebarOpen(true)} aria-label="Open library">
+                <Menu size={20} />
               </Button>
             )}
-            <Layers className="h-3.5 w-3.5 text-accent hidden sm:block" />
-            <span className="hidden sm:inline eyebrow">Library</span>
-            {selectedFolder && (
-              <>
-                <ChevronRight className="h-3 w-3 text-muted-foreground" />
-                <span className="truncate font-medium max-w-[180px]" title={selectedFolder.name}>
-                  {selectedFolder.name}
-                </span>
-              </>
-            )}
-            {selectedFolder && activeChat && (
-              <>
-                <ChevronRight className="h-3 w-3 text-muted-foreground hidden sm:block" />
-                <span className="text-muted-foreground truncate hidden sm:inline max-w-[220px]">
-                  {activeChat.title}
-                </span>
-              </>
-            )}
+            <FolderOpen size={17} className="hidden shrink-0 text-primary sm:block" aria-hidden="true" />
+            <span className={selectedFolder ? 'hidden sm:block text-muted-foreground' : 'font-semibold'}>Workspace</span>
+            {selectedFolder && <>
+              <ChevronRight size={14} className="hidden shrink-0 text-muted-foreground sm:block" aria-hidden="true" />
+              <span className="truncate font-semibold" title={selectedFolder.name}>{selectedFolder.name}</span>
+            </>}
           </div>
-          <SettingsModal
-            currentBYOKKeys={currentBYOKKeys}
-            onUpdateBYOKKeys={setCurrentBYOKKeys}
-          />
+          <div className="flex shrink-0 items-center gap-2 sm:gap-4">
+            <button className="desk-connection" type="button" onClick={() => void refreshConfig()}
+              title="Refresh server status" aria-label="Refresh server status"
+              data-state={configPending ? 'pending' : configFailed ? 'offline' : 'online'}>
+              <span /> <span className="hidden sm:inline">{configPending ? 'Connecting' : configFailed ? 'Server unreachable' : 'Server connected'}</span>
+            </button>
+            <SettingsModal currentBYOKKeys={currentBYOKKeys} onUpdateBYOKKeys={(keys) => {
+              setCurrentBYOKKeys(keys);
+              void refreshConfig();
+            }} />
+          </div>
         </div>
 
-        {/* Content */}
         <div className="flex-1 min-h-0 overflow-hidden">
           {!selectedFolder || !activeChat ? (
-            <div className="h-full overflow-y-auto">
-              <div className="max-w-3xl mx-auto px-5 sm:px-8 py-10 sm:py-16 animate-fade-up">
-                <p className="eyebrow">Explainable RAG workspace</p>
-                <h1 className="font-display text-4xl sm:text-[3.25rem] leading-[1.05] font-medium tracking-tight mt-3">
-                  Drop your policy docs.
-                  <br />
-                  <span className="italic text-primary">Ask better questions.</span>
-                </h1>
-                <p className="text-muted-foreground mt-4 max-w-xl text-sm sm:text-base leading-relaxed">
-                  Bundle up to {maxFiles} documents into a folder ({maxMb} MB combined), then start multiple
-                  independent chat threads over them. Every answer is grounded, cited, and shows exactly
-                  which chunks dense + BM25 retrieval found.
-                </p>
-
-                <div className="mt-8 card-paper rounded-2xl p-2.5 sm:p-3 border border-border/70">
-                  <UploadForm
-                    onUpload={async (files) => {
-                      try {
-                        await createFolderMutation.mutateAsync({ files });
-                      } catch {
-                        /* error toasted in mutation */
-                      }
-                    }}
-                    isUploading={createFolderMutation.isPending}
-                    uploadProgress={uploadProgress}
-                    maxFiles={maxFiles}
-                    maxCombinedMb={maxMb}
-                  />
+            <div className="desk-empty-scroll">
+              <div className="desk-onboarding">
+                <div className="desk-onboarding-heading">
+                  <span className="desk-icon"><FileStack size={22} aria-hidden="true" /></span>
+                  <h1 className="desk-display">Start with a document.</h1>
+                  <p>Build a folder, ask across its files, and follow every citation back to the source.</p>
                 </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-10">
-                  <Feature
-                    icon={<SearchCheck className="h-4 w-4" />}
-                    title="Hybrid retrieval"
-                    text="BGE-M3 dense vectors + native Milvus BM25 fused with RRF — exact clause numbers and paraphrases both land."
-                  />
-                  <Feature
-                    icon={<MessagesSquare className="h-4 w-4" />}
-                    title="Multi-doc folders"
-                    text="Up to 3 PDFs per folder, with as many separate chat threads as you want — each grounded across all files."
-                  />
-                  <Feature
-                    icon={<FileStack className="h-4 w-4" />}
-                    title="Cited & inspectable"
-                    text="Inline [n] citations map to source page. Open 'Why this answer?' for per-chunk scores, ranks and timings."
-                  />
+                <div className="desk-onboarding-grid">
+                  <section className="desk-upload-card" aria-labelledby="upload-heading">
+                    <div className="mb-5">
+                      <h2 id="upload-heading" className="text-xl font-semibold">Upload documents</h2>
+                      <p className="mt-1 text-sm text-muted-foreground">Files you add here become your first folder.</p>
+                    </div>
+                    <UploadForm onUpload={startFolder} isUploading={createFolderMutation.isPending}
+                      uploadActivity={uploadActivity} maxFiles={maxFiles} maxCombinedMb={maxMb}
+                      error={uploadError} disabled={uploadBusy} />
+                  </section>
+                  <aside className="desk-upload-guide" aria-label="Document processing">
+                    <div><ScanLine size={20} aria-hidden="true" />
+                      <h2>Scans are searchable</h2>
+                      <p>English OCR reads up to {ocrLimit} scanned pages per file. Selectable text is indexed throughout the PDF.</p>
+                    </div>
+                    <div><Quote size={20} aria-hidden="true" />
+                      <h2>Answers cite their sources</h2>
+                      <p>Open a citation to read the source passage and see its page number.</p>
+                    </div>
+                  </aside>
                 </div>
               </div>
             </div>
           ) : (
-            <ChatWindow
-              folder={selectedFolder}
-              chat={activeChat}
-              isLoading={sendMessageMutation.isPending}
-              onSendMessage={handleSendMessage}
-              onInspectMessage={handleInspectMessage}
-              onAddDocument={() => setAddDocOpen(true)}
-              canAddDocument={remainingSlots > 0}
-            />
+            <ChatWindow key={activeChat.id} folder={selectedFolder} chat={activeChat}
+              busy={!!liveChat} live={liveChat?.chatId === activeChat.id ? liveChat : null}
+              error={chatError?.chatId === activeChat.id ? chatError.message : undefined}
+              onStop={() => chatRequest.current?.abort()}
+              onSendMessage={handleSendMessage} onInspectMessage={handleInspectMessage}
+              onAddDocument={() => { setUploadError(''); setAddDocOpen(true); }}
+              canAddDocument={remainingSlots > 0 && remainingMb > 0 && !uploadBusy} />
           )}
         </div>
-      </div>
+      </main>
 
-      {/* New folder dialog */}
       <Dialog open={newFolderOpen} onOpenChange={(open) => {
-        if (!createFolderMutation.isPending) setNewFolderOpen(open);
+        if (!uploadBusy) setNewFolderOpen(open);
       }}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle className="font-display text-2xl font-medium tracking-tight">New folder</DialogTitle>
-            <DialogDescription>
-              Upload up to {maxFiles} documents ({maxMb} MB combined). They are indexed once and shared by every
-              chat thread in this folder.
-            </DialogDescription>
+            <DialogTitle>New folder</DialogTitle>
+            <DialogDescription>Choose the files you want to ask about together.</DialogDescription>
           </DialogHeader>
-          <UploadForm
-            onUpload={async (files) => {
-              try {
-                await createFolderMutation.mutateAsync({ files });
-              } catch {
-                /* toasted */
-              }
-            }}
-            isUploading={createFolderMutation.isPending}
-            uploadProgress={uploadProgress}
-            maxFiles={maxFiles}
-            maxCombinedMb={maxMb}
-            compact
-          />
+          <UploadForm onUpload={startFolder} isUploading={createFolderMutation.isPending}
+            uploadActivity={uploadActivity} maxFiles={maxFiles} maxCombinedMb={maxMb}
+            error={uploadError} disabled={uploadBusy} compact />
         </DialogContent>
       </Dialog>
 
-      {/* Add documents dialog */}
       <Dialog open={addDocOpen} onOpenChange={(open) => {
-        if (!addDocsMutation.isPending) setAddDocOpen(open);
+        if (!uploadBusy) setAddDocOpen(open);
       }}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle className="font-display text-2xl font-medium tracking-tight">Add documents</DialogTitle>
-            <DialogDescription>
-              {selectedFolder
-                ? `Add to "${selectedFolder.name}". You can add ${remainingSlots} more document(s) (${remainingMb} MB combined available).`
-                : ''}
-            </DialogDescription>
+            <DialogTitle>Add documents</DialogTitle>
+            <DialogDescription>Add more sources to {selectedFolder?.name}.</DialogDescription>
           </DialogHeader>
-          {selectedFolder && (
-            <UploadForm
-              onUpload={async (files) => {
-                try {
-                  await addDocsMutation.mutateAsync({ folderId: selectedFolder.id, files });
-                } catch {
-                  /* toasted */
-                }
-              }}
-              isUploading={addDocsMutation.isPending}
-              uploadProgress={uploadProgress}
-              maxFiles={Math.max(1, remainingSlots)}
-              maxCombinedMb={remainingMb}
-              compact
-            />
-          )}
+          {selectedFolder && <UploadForm
+            onUpload={async (files) => {
+              try {
+                await addDocsMutation.mutateAsync({ folderId: selectedFolder.id, files });
+              } catch {
+                // UploadForm displays the mutation error.
+              }
+            }}
+            isUploading={addDocsMutation.isPending} uploadActivity={uploadActivity}
+            error={uploadError} maxFiles={remainingSlots} maxCombinedMb={remainingMb} disabled={uploadBusy} compact />}
         </DialogContent>
       </Dialog>
 
@@ -571,18 +526,6 @@ export default function Dashboard() {
         message={inspectMessage}
         highlightCitation={inspectCitation}
       />
-    </div>
-  );
-}
-
-function Feature({ icon, title, text }: { icon: ReactNode; title: string; text: string }) {
-  return (
-    <div className="rounded-xl border border-border/80 bg-card/60 p-4">
-      <div className="h-8 w-8 rounded-lg border border-border bg-background flex items-center justify-center text-primary">
-        {icon}
-      </div>
-      <h3 className="font-display text-lg font-medium mt-3 tracking-tight">{title}</h3>
-      <p className="text-xs text-muted-foreground leading-relaxed mt-1">{text}</p>
     </div>
   );
 }

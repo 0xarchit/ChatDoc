@@ -4,13 +4,16 @@ from __future__ import annotations
 import hmac
 import logging
 import os
+import threading
 import time
 import uuid
+from contextlib import closing
 from typing import Any, Optional
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from .config import (
     ConfigError,
@@ -25,9 +28,11 @@ from .generation import NO_ANSWER, build_citations, build_context, build_message
 from .ingest import (
     SUPPORTED_EXTENSIONS,
     chunk_pages,
-    extract_pages,
+    extraction_events,
 )
 from .llm import OpenAICompatibleLLM
+from .ocr import OCR_PAGE_LIMIT, OCRStats
+from .streaming import PipelineResponse, finish, status
 from .retrieval import resolve_retrieval_params, retrieve
 from .schemas import (
     ChunkTrace,
@@ -61,7 +66,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-_TRACES = TraceStore(max_items=200)
+_TRACES = TraceStore(max_items=32)
+_UPLOAD_SLOT = threading.BoundedSemaphore(1)
 
 
 # ---- error handlers ---------------------------------------------------------
@@ -149,9 +155,17 @@ def _check_dim(settings, dim: int) -> None:
         )
 
 
+def _stream_error(exc: Exception) -> str:
+    if isinstance(exc, (HTTPException, ProviderError, ConfigError, VectorStoreError)):
+        return str(exc.detail if isinstance(exc, HTTPException) else exc)
+    logger.error("Pipeline failed (%s)", type(exc).__name__)
+    return "Processing failed. Please try again."
+
+
 # ---- routes -----------------------------------------------------------------
 @app.post("/upload", response_model=UploadResponse)
 async def upload_file(
+    request: Request,
     file: UploadFile = File(...),
     embedding_base_url: Optional[str] = Form(default=None),
     embedding_api_key: Optional[str] = Form(default=None),
@@ -170,31 +184,7 @@ async def upload_file(
     if ext not in SUPPORTED_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported file type '{ext or '(none)'}'. Supported: PDF, TXT, CSV, XLSX, PPTX, DOCX.",
-        )
-
-    max_bytes = settings.max_file_size_mb * 1024 * 1024
-    content = await file.read(max_bytes + 1)
-    if len(content) > max_bytes:
-        raise HTTPException(
-            status_code=413,
-            detail=f"File too large. Max size is {settings.max_file_size_mb}MB.",
-        )
-
-    try:
-        pages = extract_pages(content, file.filename)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Error extracting text: {exc}")
-    if not pages:
-        raise HTTPException(status_code=400, detail="Text extraction failed (no readable text)")
-
-    chunks = chunk_pages(pages, settings.chunk_size_tokens, settings.chunk_overlap_tokens)
-    if not chunks:
-        raise HTTPException(status_code=400, detail="Text extraction failed (no chunks)")
-    if len(chunks) > settings.max_chunks_per_file:
-        raise HTTPException(
-            status_code=413,
-            detail=f"Document produced too many chunks ({len(chunks)} > {settings.max_chunks_per_file}).",
+            detail=f"Unsupported file type '{ext or '(none)'}'. Supported: PDF, PNG, JPG, TXT, CSV, XLSX, PPTX, DOCX.",
         )
 
     overrides = _overrides_from(
@@ -208,52 +198,127 @@ async def upload_file(
         zilliz_token=zilliz_token,
         collection_name=collection_name,
     )
+    if not _UPLOAD_SLOT.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail="Another document is processing. Please retry in a moment.")
+    streaming = False
+    try:
+        max_bytes = settings.max_file_size_mb * 1024 * 1024
+        content = await file.read(max_bytes + 1)
+        if len(content) > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File too large. Max size is {settings.max_file_size_mb}MB.",
+            )
+        pipeline = _index_upload(content, file.filename, settings, overrides)
+        if "text/event-stream" in request.headers.get("accept", ""):
+            response = PipelineResponse(pipeline, _stream_error, _UPLOAD_SLOT.release)
+            streaming = True
+            return response
+        return await run_in_threadpool(finish, pipeline)
+    finally:
+        if not streaming:
+            _UPLOAD_SLOT.release()
+
+
+def _index_upload(content: bytes, filename: str, settings, overrides: ProviderSettings):
+    ocr = OCRStats()
+    try:
+        pages = yield from extraction_events(content, filename, ocr)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Error extracting text: {exc}") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Could not read this document. Check that it opens and is unlocked.") from exc
+    del content
+    if not pages:
+        detail = "No readable text was found. Try a clearer scan or a file with selectable text."
+        if ocr.unavailable:
+            detail = "OCR is unavailable on the server. Upload a searchable document or enable Tesseract."
+        raise HTTPException(status_code=400, detail=detail)
+
+    yield status("chunking", pages=len(pages))
+    chunks = chunk_pages(pages, settings.chunk_size_tokens, settings.chunk_overlap_tokens)
+    if not chunks:
+        raise HTTPException(status_code=400, detail="Text extraction failed (no chunks)")
+    if len(chunks) > settings.max_chunks_per_file:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Document produced too many chunks ({len(chunks)} > {settings.max_chunks_per_file}).",
+        )
+
     embedder, embed_model = _make_embedder(settings, overrides)
-
-    vectors = embedder.embed_documents([c.text for c in chunks])
-    if not vectors:
-        raise ProviderError(502, "Embedding provider returned no vectors")
-    dim = len(vectors[0])
-    if any(len(v) != dim for v in vectors):
-        raise ProviderError(502, "Embedding provider returned inconsistent vector dimensions")
-    _check_dim(settings, dim)
-
-    store = _make_store(settings, overrides)
-    store.ensure_collection(dim)
-
+    batch_size = min(embedder.batch_size, 64)
     upload_id = str(uuid.uuid4())
     now = time.time()
-    source = (file.filename or "document")[:512]
-    rows = [
-        {
-            "text": chunk.text,
-            "dense_vector": vectors[i],
-            "upload_id": upload_id,
-            "source": source,
-            "page": int(chunk.page),
-            "chunk_index": int(chunk.chunk_index),
-            "chunk_id": f"{upload_id}:{chunk.chunk_index}",
-            "upload_time": now,
-        }
-        for i, chunk in enumerate(chunks)
-    ]
-    inserted = store.insert_chunks(rows)
-    if inserted != len(rows):
-        logger.warning("Inserted %s of %s chunks for %s", inserted, len(rows), upload_id)
+    source = filename[:512]
+    dim = 0
+    store = None
+    committed = False
+    try:
+        for start in range(0, len(chunks), batch_size):
+            yield status("embedding", completed=start, total=len(chunks))
+            batch = chunks[start:start + batch_size]
+            vectors = embedder.embed_documents([chunk.text for chunk in batch])
+            if len(vectors) != len(batch) or not vectors:
+                raise ProviderError(502, "Embedding provider returned an unexpected vector count")
+            if start == 0:
+                dim = len(vectors[0])
+                _check_dim(settings, dim)
+            if any(len(vector) != dim for vector in vectors):
+                raise ProviderError(502, "Embedding provider returned inconsistent vector dimensions")
+
+            yield status("indexing", completed=start, total=len(chunks))
+            if store is None:
+                store = _make_store(settings, overrides)
+                store.ensure_collection(dim)
+            rows = [
+                {
+                    "text": chunk.text,
+                    "dense_vector": vector,
+                    "upload_id": upload_id,
+                    "source": source,
+                    "page": int(chunk.page),
+                    "chunk_index": int(chunk.chunk_index),
+                    "chunk_id": f"{upload_id}:{chunk.chunk_index}",
+                    "upload_time": now,
+                }
+                for chunk, vector in zip(batch, vectors)
+            ]
+            if store.insert_chunks(rows) != len(rows):
+                raise VectorStoreError("The vector store did not index every chunk. Please retry.")
+        committed = True
+    finally:
+        if not committed and store is not None:
+            try:
+                store.delete_by_upload(upload_id)
+            except Exception:
+                logger.warning("Could not clean up incomplete upload %s", upload_id)
 
     return UploadResponse(
         upload_id=upload_id,
         filename=source,
         pages=len(pages),
-        chunks=len(rows),
+        chunks=len(chunks),
         embedding_model=embed_model,
         embedding_dim=dim,
         collection_name=store.collection_name,
+        ocr_pages=ocr.recovered,
+        ocr_skipped_pages=ocr.skipped,
+        ocr_unreadable_pages=ocr.unreadable,
+        ocr_unavailable=ocr.unavailable,
     )
 
 
 @app.post("/query", response_model=QueryResponse)
-def query_rag(request: QueryRequest):
+def query_rag(request: QueryRequest, http_request: Request):
+    streaming = "text/event-stream" in http_request.headers.get("accept", "")
+    pipeline = _query(request, streaming)
+    if streaming:
+        return PipelineResponse(pipeline, _stream_error)
+    return finish(pipeline)
+
+
+def _query(request: QueryRequest, streaming: bool):
+    yield status("preparing")
     settings = get_settings()
     if len(request.upload_ids) > settings.max_files_per_chat:
         raise HTTPException(
@@ -301,6 +366,7 @@ def query_rag(request: QueryRequest):
     timings: dict[str, float] = {}
     total_start = time.perf_counter()
 
+    yield status("embedding_query")
     t0 = time.perf_counter()
     query_vector = embedder.embed_query(question)
     dim = len(query_vector)
@@ -309,11 +375,13 @@ def query_rag(request: QueryRequest):
 
     params = resolve_retrieval_params(settings, request.retrieval)
 
+    yield status("retrieving")
     selected, candidates, retrieval_timings = retrieve(
         store, query_vector, question, upload_ids, params
     )
     timings.update(retrieval_timings)
 
+    yield status("reading", passages=len(selected))
     # Build numbered context within budget and mark what actually reached the prompt.
     context_text, included = build_context(selected, settings.max_context_chars)
     included_ids = {c["chunk_id"] for c in included}
@@ -342,13 +410,18 @@ def query_rag(request: QueryRequest):
             timeout=settings.llm_timeout_seconds,
             max_retries=settings.llm_max_retries,
         )
+        yield status("generating", passages=len(included))
         t0 = time.perf_counter()
-        result = llm.chat(messages)
+        if streaming:
+            result = yield from _answer_events(llm, messages)
+        else:
+            result = llm.chat(messages)
         timings["llm"] = round((time.perf_counter() - t0) * 1000, 1)
         answer = result.content or NO_ANSWER
         usage = result.usage
         citations = build_citations(included)
 
+    yield status("finalizing")
     timings["total"] = round((time.perf_counter() - total_start) * 1000, 1)
     trace_id = uuid.uuid4().hex
 
@@ -415,6 +488,16 @@ def query_rag(request: QueryRequest):
     return response
 
 
+def _answer_events(llm: OpenAICompatibleLLM, messages: list[dict[str, str]]):
+    with closing(llm.stream(messages)) as stream:
+        while True:
+            try:
+                delta = next(stream)
+            except StopIteration as done:
+                return done.value
+            yield "delta", {"text": delta}
+
+
 @app.get("/trace/{trace_id}")
 def get_trace(trace_id: str):
     payload = _TRACES.get(trace_id)
@@ -474,7 +557,9 @@ def delete_all(
 
 @app.get("/config")
 def public_config():
-    return get_settings().public_dict()
+    config = get_settings().public_dict()
+    config["limits"]["ocr_page_limit"] = OCR_PAGE_LIMIT
+    return config
 
 
 @app.get("/active")
