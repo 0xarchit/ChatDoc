@@ -32,7 +32,7 @@ class QueryRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     question: str = Field(min_length=1, max_length=4000)
-    upload_id: str = Field(min_length=1, max_length=64)
+    upload_ids: list[str] = Field(min_length=1, max_length=50)
     history: list[ChatTurn] = Field(default_factory=list)
     retrieval: RetrievalOptions = Field(default_factory=RetrievalOptions)
     explain: bool = True

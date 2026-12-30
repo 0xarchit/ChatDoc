@@ -26,7 +26,7 @@ from app.retrieval import (
     tokenize,
 )
 from app.schemas import RetrievalOptions
-from app.vectorstore import validate_upload_id
+from app.vectorstore import build_upload_filter, validate_upload_id
 
 CLEAR_ENV = {
     k: ""
@@ -129,6 +129,16 @@ class UploadIdTests(unittest.TestCase):
                 validate_upload_id(bad)
         self.assertEqual(validate_upload_id("550e8400-e29b-41d4-a716-446655440000"), "550e8400-e29b-41d4-a716-446655440000")
 
+    def test_multi_upload_filter(self):
+        self.assertEqual(
+            build_upload_filter(["a-1", "b-2"]),
+            'upload_id in ["a-1", "b-2"]',
+        )
+        with self.assertRaises(ValueError):
+            build_upload_filter([])
+        with self.assertRaises(ValueError):
+            build_upload_filter(['ok" or "1'])
+
 
 class IngestTests(unittest.TestCase):
     def test_split_respects_budget_and_overlap(self):
@@ -215,7 +225,7 @@ class RetrievalTests(unittest.TestCase):
         opts = RetrievalOptions()
         params = resolve_retrieval_params(settings, opts)
         selected, candidates, timings = retrieve(
-            FakeStore(), [0.1, 0.2], "carry forward leave", "uid-1", params
+            FakeStore(), [0.1, 0.2], "carry forward leave", ["uid-1"], params
         )
         self.assertEqual(len(selected), 2)
         self.assertTrue(all(c["selected_for_prompt"] for c in selected))
@@ -242,7 +252,7 @@ class RetrievalTests(unittest.TestCase):
                 ]
 
         params = resolve_retrieval_params(Settings(), RetrievalOptions(mode="dense", top_k=1))
-        selected, candidates, _timings = retrieve(FakeStore(), [0.1], "alpha", "u", params)
+        selected, candidates, _timings = retrieve(FakeStore(), [0.1], "alpha", ["u"], params)
         self.assertEqual(len(selected), 1)
         self.assertEqual(selected[0]["dense_score"], 0.8)
         self.assertIsNone(selected[0]["sparse_score"])
@@ -291,15 +301,23 @@ class ApiGuardTests(unittest.TestCase):
         self.assertEqual(self.client.get("/active").json(), {"message": "API is Active"})
 
     def test_query_reports_missing_config(self):
-        r = self.client.post("/query", json={"question": "hi", "upload_id": "uid-1"})
+        r = self.client.post("/query", json={"question": "hi", "upload_ids": ["uid-1"]})
         self.assertEqual(r.status_code, 503)
         body = r.json()
         self.assertIn("EMBEDDING_BASE_URL", body["missing"])
         self.assertIn("LLM_BASE_URL", body["missing"])
 
     def test_query_rejects_bad_upload_id(self):
-        r = self.client.post("/query", json={"question": "hi", "upload_id": 'x" or "1'})
+        r = self.client.post("/query", json={"question": "hi", "upload_ids": ['x" or "1']})
         self.assertEqual(r.status_code, 400)
+
+    def test_query_limits_documents_per_chat(self):
+        r = self.client.post(
+            "/query",
+            json={"question": "hi", "upload_ids": ["a", "b", "c", "d"]},
+        )
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("max", r.json()["detail"])
 
     def test_v1_routes_removed(self):
         self.assertEqual(self.client.get("/deleteall").status_code, 404)

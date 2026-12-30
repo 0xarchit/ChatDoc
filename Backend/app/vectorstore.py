@@ -52,6 +52,15 @@ def validate_upload_id(upload_id: str) -> str:
     return upload_id
 
 
+def build_upload_filter(upload_ids: list[str]) -> str:
+    """Build a safe Milvus filter expression for one or more upload ids."""
+    if not upload_ids:
+        raise ValueError("At least one upload_id is required")
+    ids = [validate_upload_id(uid) for uid in upload_ids]
+    quoted = ", ".join(f'"{uid}"' for uid in ids)
+    return f"upload_id in [{quoted}]"
+
+
 class VectorStore:
     def __init__(
         self,
@@ -164,30 +173,30 @@ class VectorStore:
 
     # ---- reads -------------------------------------------------------------
     def search_dense(
-        self, query_vector: list[float], upload_id: str, limit: int
+        self, query_vector: list[float], upload_ids: list[str], limit: int
     ) -> list[dict[str, Any]]:
-        uid = validate_upload_id(upload_id)
+        expr = build_upload_filter(upload_ids)
         res = self.client.search(
             collection_name=self.collection_name,
             data=[query_vector],
             anns_field="dense_vector",
             limit=limit,
-            filter=f'upload_id == "{uid}"',
+            filter=expr,
             output_fields=OUTPUT_FIELDS,
             search_params={"metric_type": "COSINE"},
         )
         return list(res[0]) if res else []
 
     def search_sparse(
-        self, query_text: str, upload_id: str, limit: int
+        self, query_text: str, upload_ids: list[str], limit: int
     ) -> list[dict[str, Any]]:
-        uid = validate_upload_id(upload_id)
+        expr = build_upload_filter(upload_ids)
         res = self.client.search(
             collection_name=self.collection_name,
             data=[query_text],
             anns_field="sparse_vector",
             limit=limit,
-            filter=f'upload_id == "{uid}"',
+            filter=expr,
             output_fields=OUTPUT_FIELDS,
             search_params={"metric_type": "BM25"},
         )
@@ -197,7 +206,7 @@ class VectorStore:
         self,
         query_vector: list[float],
         query_text: str,
-        upload_id: str,
+        upload_ids: list[str],
         *,
         dense_k: int,
         sparse_k: int,
@@ -207,8 +216,7 @@ class VectorStore:
         dense_weight: float = 0.6,
         sparse_weight: float = 0.4,
     ) -> list[dict[str, Any]]:
-        uid = validate_upload_id(upload_id)
-        expr = f'upload_id == "{uid}"'
+        expr = build_upload_filter(upload_ids)
         dense_req = AnnSearchRequest(
             data=[query_vector],
             anns_field="dense_vector",

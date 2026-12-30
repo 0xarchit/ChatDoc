@@ -103,6 +103,7 @@ class Settings:
     chunk_overlap_tokens: int = 75
     max_file_size_mb: int = 20
     max_chunks_per_file: int = 5000
+    max_files_per_chat: int = 3
 
     # ---- Generation ----
     max_context_chars: int = 12000
@@ -146,6 +147,7 @@ class Settings:
             chunk_overlap_tokens=_env_int("CHUNK_OVERLAP_TOKENS", 75),
             max_file_size_mb=_env_int("MAX_FILE_SIZE_MB", 20),
             max_chunks_per_file=_env_int("MAX_CHUNKS_PER_FILE", 5000),
+            max_files_per_chat=_env_int("MAX_FILES_PER_CHAT", 3),
             max_context_chars=_env_int("MAX_CONTEXT_CHARS", 12000),
             history_turns=_env_int("HISTORY_TURNS", 4),
             cors_origins=_env("CORS_ORIGINS", "http://localhost:5173"),
@@ -175,6 +177,10 @@ class Settings:
             "chunking": {
                 "chunk_size_tokens": self.chunk_size_tokens,
                 "chunk_overlap_tokens": self.chunk_overlap_tokens,
+            },
+            "limits": {
+                "max_files_per_chat": self.max_files_per_chat,
+                "max_file_size_mb": self.max_file_size_mb,
             },
             "schema_version": "v2",
         }

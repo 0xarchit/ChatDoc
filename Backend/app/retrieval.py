@@ -92,7 +92,7 @@ def retrieve(
     store,
     query_vector: list[float],
     question: str,
-    upload_id: str,
+    upload_ids: list[str],
     params: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, float]]:
     """Run the requested retrieval mode(s) and return (selected, candidates, timings)."""
@@ -105,12 +105,12 @@ def retrieve(
 
     if mode in ("hybrid", "dense"):
         t0 = time.perf_counter()
-        dense_hits = store.search_dense(query_vector, upload_id, params["dense_k"])
+        dense_hits = store.search_dense(query_vector, upload_ids, params["dense_k"])
         timings["dense"] = round((time.perf_counter() - t0) * 1000, 1)
 
     if mode in ("hybrid", "sparse"):
         t0 = time.perf_counter()
-        sparse_hits = store.search_sparse(question, upload_id, params["sparse_k"])
+        sparse_hits = store.search_sparse(question, upload_ids, params["sparse_k"])
         timings["sparse"] = round((time.perf_counter() - t0) * 1000, 1)
 
     if mode == "hybrid":
@@ -118,7 +118,7 @@ def retrieve(
         hybrid_hits = store.hybrid_search(
             query_vector,
             question,
-            upload_id,
+            upload_ids,
             dense_k=params["dense_k"],
             sparse_k=params["sparse_k"],
             limit=params["top_k"],

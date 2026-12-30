@@ -255,8 +255,16 @@ async def upload_file(
 @app.post("/query", response_model=QueryResponse)
 def query_rag(request: QueryRequest):
     settings = get_settings()
+    if len(request.upload_ids) > settings.max_files_per_chat:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Too many documents in this chat: {len(request.upload_ids)} "
+                f"(max {settings.max_files_per_chat})."
+            ),
+        )
     try:
-        upload_id = validate_upload_id(request.upload_id)
+        upload_ids = [validate_upload_id(uid) for uid in request.upload_ids]
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -302,7 +310,7 @@ def query_rag(request: QueryRequest):
     params = resolve_retrieval_params(settings, request.retrieval)
 
     selected, candidates, retrieval_timings = retrieve(
-        store, query_vector, question, upload_id, params
+        store, query_vector, question, upload_ids, params
     )
     timings.update(retrieval_timings)
 
@@ -358,6 +366,7 @@ def query_rag(request: QueryRequest):
         "llm_model": llm_model,
         "llm_provider": "openai-compatible",
         "candidate_count": len(candidates),
+        "upload_ids": upload_ids,
     }
 
     retrieval_trace = None
