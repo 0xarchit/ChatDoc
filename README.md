@@ -35,11 +35,12 @@ flowchart TB
 ```
 
 ## Features
+- **Folders & multi-document chats**: bundle up to 3 documents (20 MB combined) into a folder and run as many independent chat threads as you need over that folder
 - Upload PDF, TXT, CSV, XLSX, PPTX, DOCX with page/slide/sheet metadata preserved
 - Token-budgeted chunking with overlap (`CHUNK_SIZE_TOKENS`, `CHUNK_OVERLAP_TOKENS`)
 - **Hybrid retrieval**: dense vectors (OpenAI-compatible embeddings as configured in `.env`) + native Milvus BM25 sparse search, fused with RRF or weighted ranking
 - **Explainability**: every `/query` response includes citations and a retrieval trace — per-chunk dense score/rank, BM25 score/rank, fused score/rank, matched query terms, selected-for-prompt flag, per-stage timings, and retrieval parameters
-- UI "Why this answer?" panel with source chunks, score bars, matched-term highlights, pipeline timings, and raw JSON
+- **Redesigned UI**: editorial "Policy Desk" workspace — folder library sidebar (documents + chat threads), multi-file dropzone, cited answers, and a "Why this answer?" inspection panel with source chunks, score bars, matched-term highlights, pipeline timings, and raw JSON
 - Retrieval mode switch in the UI: hybrid / dense-only / sparse-only (to compare)
 - Configurable OpenAI-compatible LLM and embedding endpoints: base URL, API key, model ID all from `.env` (nothing hardcoded)
 - Optional per-request BYOK overrides (embeddings, LLM, vector store)
@@ -110,13 +111,14 @@ Prebuilt images are published by `.github/workflows/docker-publish.yml` on versi
   ```json
   {
     "question": "string",
-    "upload_id": "string",
+    "upload_ids": ["upload-id-1", "upload-id-2"],
     "history": [{ "role": "user|assistant", "content": "string" }],
     "retrieval": { "mode": "hybrid|dense|sparse", "fusion": "rrf|weighted", "top_k": 6, "dense_k": 20, "sparse_k": 20 },
     "explain": true
   }
   ```
 - **200**: `{ answer, citations: [{index, chunk_id, source, page, quote}], retrieval: {mode, fusion, rrf_k, params, candidates: [{chunk_id, source, page, text, dense_score, dense_rank, sparse_score, sparse_rank, fused_score, fused_rank, matched_terms, selected_for_prompt, citation_index}]}, timings_ms, question_used, trace_id, usage }`
+- `upload_ids` accepts 1..`MAX_FILES_PER_CHAT` (default 3) document ids; retrieval runs across all of them and citations identify the source file + page.
 
 ### `DELETE /documents/{upload_id}`
 - **Body** (optional): `{ zilliz_uri, zilliz_token, collection_name }`

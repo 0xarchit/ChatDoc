@@ -1,64 +1,206 @@
-import { ChatHistory, HistoryEntry, ChatMessage, BYOKConfig, RetrievalOptions } from './api';
+import {
+  WorkspaceData,
+  FolderEntry,
+  ChatSession,
+  ChatMessage,
+  BYOKConfig,
+  RetrievalOptions,
+  UploadedFile,
+} from './api';
 
 const STORAGE_KEYS = {
-  CHAT_HISTORY: 'chatdoc_history',
+  WORKSPACE: 'chatdoc_workspace_v3',
+  LEGACY_HISTORY: 'chatdoc_history',
   BYOK_KEYS: 'chatdoc_byok_keys',
   RETRIEVAL_OPTIONS: 'chatdoc_retrieval_options',
-  API_BASE_URL: 'apiBaseUrl'
+  API_BASE_URL: 'apiBaseUrl',
 } as const;
 
+function newId(): string {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function createChatSession(title = 'New chat'): ChatSession {
+  const now = new Date().toISOString();
+  return { id: newId(), title, created_at: now, updated_at: now, messages: [] };
+}
+
+export function createFolderEntry(name: string, documents: UploadedFile[], overrides?: Partial<BYOKConfig>): FolderEntry {
+  const now = new Date().toISOString();
+  const firstChat = createChatSession('Conversation 1');
+  return {
+    id: newId(),
+    name,
+    created_at: now,
+    byok: !!overrides && Object.values(overrides).some(v => !!v && !!String(v).trim()),
+    overrides: overrides && Object.keys(overrides).length ? overrides : undefined,
+    documents,
+    chats: [firstChat],
+  };
+}
+
+function migrateLegacyHistory(): FolderEntry[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.LEGACY_HISTORY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as {
+      entries?: Array<{
+        upload_id: string;
+        filename: string;
+        upload_date: string;
+        byok?: boolean;
+        overrides?: Partial<BYOKConfig>;
+        chats?: ChatMessage[];
+        stats?: { pages?: number; chunks?: number; embedding_model?: string; embedding_dim?: number; collection_name?: string };
+      }>;
+    };
+    const entries = Array.isArray(parsed?.entries) ? parsed.entries : [];
+    return entries.map((entry) => {
+      const messages = Array.isArray(entry.chats) ? entry.chats : [];
+      const chat: ChatSession = {
+        id: newId(),
+        title: messages.length ? 'Conversation 1' : 'New chat',
+        created_at: entry.upload_date,
+        updated_at: messages.length ? messages[messages.length - 1]?.ts || entry.upload_date : entry.upload_date,
+        messages,
+      };
+      return {
+        id: newId(),
+        name: entry.filename || 'Document',
+        created_at: entry.upload_date,
+        byok: !!entry.byok,
+        overrides: entry.overrides,
+        documents: [
+          {
+            upload_id: entry.upload_id,
+            filename: entry.filename,
+            pages: entry.stats?.pages,
+            chunks: entry.stats?.chunks,
+            embedding_model: entry.stats?.embedding_model,
+            embedding_dim: entry.stats?.embedding_dim,
+            collection_name: entry.stats?.collection_name,
+            uploaded_at: entry.upload_date,
+          },
+        ],
+        chats: [chat],
+      };
+    });
+  } catch (error) {
+    console.error('Error migrating legacy history:', error);
+    return [];
+  }
+}
+
 export const storage = {
-  // Chat History Management
-  getChatHistory(): ChatHistory {
+  // ---- Workspace (folders -> documents + chat threads) ----
+  getWorkspace(): WorkspaceData {
     try {
-      const stored = localStorage.getItem(STORAGE_KEYS.CHAT_HISTORY);
-      if (!stored) return { entries: [] };
-      return JSON.parse(stored);
+      const stored = localStorage.getItem(STORAGE_KEYS.WORKSPACE);
+      if (stored) {
+        const parsed = JSON.parse(stored) as WorkspaceData;
+        if (parsed && Array.isArray(parsed.folders)) {
+          return {
+            folders: parsed.folders.map((folder) => ({
+              ...folder,
+              documents: Array.isArray(folder.documents) ? folder.documents : [],
+              chats:
+                Array.isArray(folder.chats) && folder.chats.length
+                  ? folder.chats
+                  : [createChatSession('Conversation 1')],
+            })),
+          };
+        }
+      }
+      const migrated = migrateLegacyHistory();
+      if (migrated.length) {
+        localStorage.setItem(STORAGE_KEYS.WORKSPACE, JSON.stringify({ folders: migrated }));
+        localStorage.removeItem(STORAGE_KEYS.LEGACY_HISTORY);
+      }
+      return { folders: migrated };
     } catch (error) {
-      console.error('Error reading chat history:', error);
-      return { entries: [] };
+      console.error('Error reading workspace:', error);
+      return { folders: [] };
     }
   },
 
-  saveChatHistory(history: ChatHistory): void {
+  saveWorkspace(workspace: WorkspaceData): void {
     try {
-      localStorage.setItem(STORAGE_KEYS.CHAT_HISTORY, JSON.stringify(history));
+      localStorage.setItem(STORAGE_KEYS.WORKSPACE, JSON.stringify(workspace));
     } catch (error) {
-      console.error('Error saving chat history:', error);
+      console.error('Error saving workspace:', error);
     }
   },
 
-  addHistoryEntry(entry: HistoryEntry): void {
-    const history = this.getChatHistory();
-    history.entries.unshift(entry); // Add to beginning
-    this.saveChatHistory(history);
+  addFolder(folder: FolderEntry): void {
+    const ws = this.getWorkspace();
+    ws.folders.unshift(folder);
+    this.saveWorkspace(ws);
   },
 
-  updateHistoryEntry(uploadId: string, updates: Partial<HistoryEntry>): void {
-    const history = this.getChatHistory();
-    const entryIndex = history.entries.findIndex(e => e.upload_id === uploadId);
-    if (entryIndex !== -1) {
-      history.entries[entryIndex] = { ...history.entries[entryIndex], ...updates };
-      this.saveChatHistory(history);
+  updateFolder(folderId: string, updater: (folder: FolderEntry) => FolderEntry): void {
+    const ws = this.getWorkspace();
+    const idx = ws.folders.findIndex(f => f.id === folderId);
+    if (idx !== -1) {
+      ws.folders[idx] = updater(ws.folders[idx]);
+      this.saveWorkspace(ws);
     }
   },
 
-  deleteHistoryEntry(uploadId: string): void {
-    const history = this.getChatHistory();
-    history.entries = history.entries.filter(e => e.upload_id !== uploadId);
-    this.saveChatHistory(history);
+  deleteFolder(folderId: string): void {
+    const ws = this.getWorkspace();
+    ws.folders = ws.folders.filter(f => f.id !== folderId);
+    this.saveWorkspace(ws);
   },
 
-  addChatMessage(uploadId: string, message: ChatMessage): void {
-    const history = this.getChatHistory();
-    const entry = history.entries.find(e => e.upload_id === uploadId);
-    if (entry) {
-      entry.chats.push(message);
-      this.saveChatHistory(history);
-    }
+  addDocumentToFolder(folderId: string, doc: UploadedFile): void {
+    this.updateFolder(folderId, folder => ({
+      ...folder,
+      documents: [...folder.documents, doc],
+    }));
   },
 
-  // Retrieval Options Management
+  // ---- Chats ----
+  addChat(folderId: string, title?: string): ChatSession {
+    const chat = createChatSession(title || 'New chat');
+    this.updateFolder(folderId, folder => ({
+      ...folder,
+      chats: [...folder.chats, chat],
+    }));
+    return chat;
+  },
+
+  deleteChat(folderId: string, chatId: string): void {
+    this.updateFolder(folderId, folder => {
+      const remaining = folder.chats.filter(c => c.id !== chatId);
+      return {
+        ...folder,
+        chats: remaining.length ? remaining : [createChatSession('New chat')],
+      };
+    });
+  },
+
+  addChatMessage(folderId: string, chatId: string, message: ChatMessage): void {
+    this.updateFolder(folderId, folder => ({
+      ...folder,
+      chats: folder.chats.map(chat => {
+        if (chat.id !== chatId) return chat;
+        const messages = [...chat.messages, message];
+        const title =
+          chat.title === 'New chat' && message.role === 'user'
+            ? message.text.trim().slice(0, 42) || 'New chat'
+            : chat.title;
+        return {
+          ...chat,
+          title,
+          messages,
+          updated_at: message.ts,
+        };
+      }),
+    }));
+  },
+
+  // ---- Retrieval Options ----
   getRetrievalOptions(): RetrievalOptions {
     try {
       const stored = localStorage.getItem(STORAGE_KEYS.RETRIEVAL_OPTIONS);
@@ -82,7 +224,7 @@ export const storage = {
     localStorage.removeItem(STORAGE_KEYS.RETRIEVAL_OPTIONS);
   },
 
-  // BYOK Keys Management
+  // ---- BYOK ----
   getBYOKKeys(): BYOKConfig | null {
     try {
       const stored = localStorage.getItem(STORAGE_KEYS.BYOK_KEYS);
@@ -106,20 +248,16 @@ export const storage = {
     localStorage.removeItem(STORAGE_KEYS.BYOK_KEYS);
   },
 
-  // Expiry Management
-  cleanupExpiredEntries(): number {
-    const history = this.getChatHistory();
+  // ---- Expiry cleanup (non-BYOK folders from previous days) ----
+  cleanupExpiredFolders(): number {
+    const ws = this.getWorkspace();
     const today = new Date().toDateString();
-    const initialCount = history.entries.length;
-
-    history.entries = history.entries.filter(entry => {
-      const entryDate = new Date(entry.upload_date).toDateString();
-      // Keep if: same date as today, OR BYOK enabled
-      return entryDate === today || entry.byok;
-    });
-
-    this.saveChatHistory(history);
-    return initialCount - history.entries.length;
+    const before = ws.folders.length;
+    ws.folders = ws.folders.filter(
+      folder => folder.byok || new Date(folder.created_at).toDateString() === today
+    );
+    if (ws.folders.length !== before) this.saveWorkspace(ws);
+    return before - ws.folders.length;
   },
 
   scheduleNextCleanup(): void {
@@ -128,36 +266,18 @@ export const storage = {
     tomorrow.setDate(tomorrow.getDate() + 1);
     tomorrow.setHours(0, 0, 0, 0);
     const msUntilMidnight = tomorrow.getTime() - now.getTime();
-
     setTimeout(() => {
-      this.cleanupExpiredEntries();
+      this.cleanupExpiredFolders();
       this.scheduleNextCleanup();
     }, msUntilMidnight);
   },
 
-  // Export/Backup
-  exportHistory(): string {
-    const history = this.getChatHistory();
-    return JSON.stringify(history, null, 2);
+  exportWorkspace(): string {
+    return JSON.stringify(this.getWorkspace(), null, 2);
   },
-
-  importHistory(jsonData: string): boolean {
-    try {
-      const imported = JSON.parse(jsonData) as ChatHistory;
-      if (!imported.entries || !Array.isArray(imported.entries)) {
-        return false;
-      }
-      this.saveChatHistory(imported);
-      return true;
-    } catch (error) {
-      console.error('Error importing history:', error);
-      return false;
-    }
-  }
 };
 
-// Initialize cleanup scheduler when module loads
 if (typeof window !== 'undefined') {
-  storage.cleanupExpiredEntries();
+  storage.cleanupExpiredFolders();
   storage.scheduleNextCleanup();
 }

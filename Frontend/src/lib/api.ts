@@ -51,7 +51,7 @@ export interface RetrievalOptions {
 
 export interface QueryRequest {
   question: string;
-  upload_id: string;
+  upload_ids: string[];
   history?: ChatTurn[];
   retrieval?: RetrievalOptions;
   explain?: boolean;
@@ -126,6 +126,7 @@ export interface PublicConfig {
   collection_name: string;
   retrieval_defaults: Required<RetrievalOptions>;
   chunking: { chunk_size_tokens: number; chunk_overlap_tokens: number };
+  limits?: { max_files_per_chat: number; max_file_size_mb: number };
   schema_version: string;
 }
 
@@ -169,18 +170,41 @@ export interface ChatMessage {
   trace_id?: string;
 }
 
-export interface HistoryEntry {
+/** One uploaded document inside a folder/workspace. */
+export interface UploadedFile {
   upload_id: string;
   filename: string;
-  upload_date: string;
-  byok: boolean;
-  overrides?: Partial<BYOKConfig>;
-  chats: ChatMessage[];
-  stats?: UploadResponse;
+  size?: number;
+  pages?: number;
+  chunks?: number;
+  embedding_model?: string;
+  embedding_dim?: number;
+  collection_name?: string;
+  uploaded_at: string;
 }
 
-export interface ChatHistory {
-  entries: HistoryEntry[];
+/** A single chat thread inside a folder. */
+export interface ChatSession {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  messages: ChatMessage[];
+}
+
+/** A folder holds 1..N documents and 1..N chat threads. */
+export interface FolderEntry {
+  id: string;
+  name: string;
+  created_at: string;
+  byok: boolean;
+  overrides?: Partial<BYOKConfig>;
+  documents: UploadedFile[];
+  chats: ChatSession[];
+}
+
+export interface WorkspaceData {
+  folders: FolderEntry[];
 }
 
 function overridePayload(overrides?: Partial<BYOKConfig>): Record<string, string> {

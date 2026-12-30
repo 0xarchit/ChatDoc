@@ -35,7 +35,7 @@ function HighlightedText({ text, terms }: { text: string; terms: string[] }) {
     const re = new RegExp(`(${clean.join('|')})`, 'gi');
     return text.split(re).map((part, i) =>
       i % 2 === 1 ? (
-        <mark key={i} className="bg-yellow-300/70 dark:bg-yellow-500/30 rounded px-0.5 text-foreground">
+        <mark key={i} className="bg-accent/20 rounded px-0.5 text-foreground">
           {part}
         </mark>
       ) : (
@@ -145,7 +145,7 @@ function CandidateCard({
             score={cand.dense_score}
             rank={cand.dense_rank}
             max={maxDense}
-            colorClass="bg-blue-500"
+            colorClass="bg-primary"
           />
           <ScoreBar
             label="Sparse (BM25)"
@@ -159,7 +159,7 @@ function CandidateCard({
             score={cand.fused_score}
             rank={cand.fused_rank}
             max={maxFused}
-            colorClass="bg-emerald-500"
+            colorClass="bg-accent"
             display={cand.fused_score !== null && cand.fused_score < 1 ? fmt(cand.fused_score, 5) : undefined}
           />
         </div>

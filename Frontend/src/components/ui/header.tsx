@@ -9,24 +9,24 @@ export function Header() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   return (
-    <header className="sticky top-0 z-50 w-full border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
+    <header className="sticky top-0 z-50 w-full border-b border-border/80 bg-background/90 backdrop-blur-md">
       <div className="container flex h-16 items-center justify-between">
-        {/* Logo */}
-        <Link to="/" className="flex items-center space-x-2">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-primary">
-            <FileText className="h-5 w-5 text-primary-foreground" />
+        <Link to="/" className="group flex items-center gap-3">
+          <div className="flex h-9 w-9 items-center justify-center rounded-[10px] bg-primary text-primary-foreground shadow-[0_6px_16px_-8px_hsl(var(--primary))] transition-transform group-hover:-rotate-3">
+            <FileText className="h-5 w-5" />
           </div>
-          <span className="text-xl font-bold bg-gradient-primary bg-clip-text text-transparent">
-            ChatDoc
-          </span>
+          <div className="leading-none">
+            <span className="font-display block text-[1.35rem] font-medium tracking-tight text-foreground">
+              ChatDoc<span className="text-accent">.</span>
+            </span>
+            <span className="eyebrow mt-0.5 block text-[9px]">Policy Desk</span>
+          </div>
         </Link>
 
-        {/* Desktop Navigation */}
         <div className="hidden md:block">
           <MainNavigation />
         </div>
 
-        {/* Mobile Menu */}
         <div className="md:hidden">
           <Sheet open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
             <SheetTrigger asChild>
